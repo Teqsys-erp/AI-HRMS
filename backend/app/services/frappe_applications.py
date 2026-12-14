@@ -513,7 +513,10 @@ async def submit_public_application(
                             created=False,
                             applicant_id=applicant_name,
                         )
-                    raise DuplicateApplication
+                    return ApplicationSubmissionResult(
+                        created=False,
+                        applicant_id=applicant_name,
+                    )
 
                 normalized_phone = normalize_indian_phone(application.mobile)
                 phone_duplicates = await _find_applications(

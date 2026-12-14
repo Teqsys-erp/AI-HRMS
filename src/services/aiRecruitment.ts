@@ -164,16 +164,29 @@ export type RecruitmentPipelineCandidate = {
   created_at: string
 }
 
+export type EmailCommunicationAttempt = {
+  attempt_number: number
+  status: 'sending' | 'accepted' | 'failed'
+  provider_status: 'accepted' | 'delivered' | 'failed' | null
+  provider_reference: string | null
+  provider_response: string | null
+  error_code: string | null
+  started_at: string
+  completed_at: string | null
+}
+
 export type EmailCommunicationHistory = {
   email_type: string
   recipient_email: string
   subject: string
-  status: 'pending' | 'accepted_by_provider' | 'delivered' | 'failed'
+  status: 'pending' | 'retry_pending' | 'accepted_by_provider' | 'delivered' | 'failed'
   provider_reference: string | null
+  provider_response: string | null
   error_code: string | null
   sent_at: string | null
   retry_count: number
   retryable: boolean
+  attempt_history: EmailCommunicationAttempt[]
 }
 
 export class AIRecruitmentApiError extends Error {
@@ -989,6 +1002,7 @@ function parsePipelineCandidate(value: unknown): RecruitmentPipelineCandidate {
           }
           if (
             item.status !== 'pending' &&
+            item.status !== 'retry_pending' &&
             item.status !== 'accepted_by_provider' &&
             item.status !== 'delivered' &&
             item.status !== 'failed'
@@ -1003,6 +1017,7 @@ function parsePipelineCandidate(value: unknown): RecruitmentPipelineCandidate {
             subject: item.subject,
             status: item.status,
             provider_reference: optionalString(item.provider_reference),
+            provider_response: optionalString(item.provider_response),
             error_code: optionalString(item.error_code),
             sent_at: optionalString(item.sent_at),
             retry_count:
@@ -1011,6 +1026,42 @@ function parsePipelineCandidate(value: unknown): RecruitmentPipelineCandidate {
                 ? item.retry_count
                 : 0,
             retryable: item.retryable === true,
+            attempt_history: Array.isArray(item.attempt_history)
+              ? item.attempt_history.map((attempt) => {
+                  if (
+                    !isRecord(attempt) ||
+                    typeof attempt.attempt_number !== 'number' ||
+                    !Number.isInteger(attempt.attempt_number) ||
+                    typeof attempt.status !== 'string' ||
+                    !['sending', 'accepted', 'failed'].includes(attempt.status) ||
+                    typeof attempt.started_at !== 'string'
+                  ) {
+                    throw new AIRecruitmentApiError(
+                      'AI recruitment service returned invalid email attempt history.',
+                    )
+                  }
+                  const providerStatus = optionalString(attempt.provider_status)
+                  if (
+                    providerStatus !== null &&
+                    !['accepted', 'delivered', 'failed'].includes(providerStatus)
+                  ) {
+                    throw new AIRecruitmentApiError(
+                      'AI recruitment service returned an invalid provider status.',
+                    )
+                  }
+                  return {
+                    attempt_number: attempt.attempt_number,
+                    status: attempt.status as 'sending' | 'accepted' | 'failed',
+                    provider_status:
+                      providerStatus as 'accepted' | 'delivered' | 'failed' | null,
+                    provider_reference: optionalString(attempt.provider_reference),
+                    provider_response: optionalString(attempt.provider_response),
+                    error_code: optionalString(attempt.error_code),
+                    started_at: attempt.started_at,
+                    completed_at: optionalString(attempt.completed_at),
+                  }
+                })
+              : [],
           }
         })
       : [],

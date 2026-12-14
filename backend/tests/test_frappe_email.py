@@ -12,24 +12,26 @@ from app.services.smtp_email import SMTPDeliveryError, SMTPDeliveryResult
 
 
 class FrappeEmailDeliveryTests(unittest.IsolatedAsyncioTestCase):
-    async def test_smtp_acceptance_is_returned_as_provider_reference(self) -> None:
+    async def test_smtp_acceptance_returns_provider_result(self) -> None:
+        smtp_result = SMTPDeliveryResult(
+            provider_reference="smtp-1",
+            tls_used=True,
+            authentication_used=True,
+            provider_response="250 queued",
+        )
         with patch(
             "app.services.frappe_ai.send_smtp_email",
             new_callable=AsyncMock,
-            return_value=SMTPDeliveryResult(
-                provider_reference="smtp-1",
-                tls_used=True,
-                authentication_used=True,
-            ),
+            return_value=smtp_result,
         ) as send:
-            reference = await _send_candidate_email(
+            result = await _send_candidate_email(
                 applicant_id="APP-1",
                 email="candidate@example.test",
                 subject="Application update",
                 content="<p>Update</p>",
             )
 
-        self.assertEqual(reference, "smtp-1")
+        self.assertEqual(result, smtp_result)
         send.assert_awaited_once_with(
             recipient="candidate@example.test",
             subject="Application update",

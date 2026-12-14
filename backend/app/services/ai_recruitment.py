@@ -42,6 +42,7 @@ from app.services.frappe_applications import (
 )
 from app.services.assessment_scoring import calculate_assessment_score
 from app.schemas.ai_recruitment import JobCriteriaInput
+from app.services.smtp_email import SMTPDeliveryResult
 
 logger = logging.getLogger(__name__)
 MAX_RESUME_TEXT_LENGTH = 50_000
@@ -906,7 +907,7 @@ async def _deliver_email_once(
     application_id: str,
     workflow_id: str | None,
     email_type: str,
-    sender: Callable[[], Awaitable[str]],
+    sender: Callable[[], Awaitable[str | SMTPDeliveryResult]],
     recipient_email: str | None = None,
     subject: str | None = None,
 ) -> str:
@@ -939,12 +940,19 @@ async def _deliver_email_once(
         return str(delivery["status"]) if delivery else "pending"
 
     try:
-        provider_reference = await sender()
+        sender_result = await sender()
+        provider_response = None
+        if isinstance(sender_result, SMTPDeliveryResult):
+            provider_reference = sender_result.provider_reference
+            provider_response = sender_result.provider_response
+        else:
+            provider_reference = sender_result
     except FrappeEmailDeliveryError as error:
         database.finish_email_delivery(
             application_id=application_id,
             email_type=email_type,
             provider_reference=error.provider_reference,
+            provider_response=error.provider_response,
             error_code=(
                 "provider_confirmed_not_delivered"
                 if error.confirmed_not_delivered
@@ -970,12 +978,27 @@ async def _deliver_email_once(
             application_id,
         )
         return "failed"
+    except Exception as error:
+        database.finish_email_delivery(
+            application_id=application_id,
+            email_type=email_type,
+            error_code="provider_unconfirmed",
+        )
+        logger.error(
+            "Email dispatch failed for application %s; email_type=%s; "
+            "error_type=%s",
+            application_id,
+            email_type,
+            type(error).__name__,
+        )
+        return "failed"
 
     database.finish_email_delivery(
         application_id=application_id,
         email_type=email_type,
         provider_reference=provider_reference,
         provider_status="accepted",
+        provider_response=provider_response,
     )
     return "sent"
 
@@ -1869,6 +1892,7 @@ async def _screen_workflow(workflow: dict[str, Any]) -> None:
 async def process_pending_workflows() -> None:
     while True:
         try:
+            database.reconcile_stale_email_deliveries()
             workflow = database.claim_workflow()
             if workflow:
                 try:

@@ -236,11 +236,18 @@ async def submit_application(
         )
         workflow_status = "queued"
     except (database.DatabaseUnavailable, PsycopgError) as error:
-        logger.exception(
-            "The application was saved, but its AI workflow could not be queued "
-            "for applicant %s and job %s.",
-            submission.applicant_id,
-            job_id,
+        logger.error(
+            "The public application was saved but could not be queued for "
+            "screening; error_type=%s",
+            type(error).__name__,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "Your application was saved, but AI screening could not be "
+                "queued. Retry with the same email address and job; the "
+                "existing application will be reused."
+            ),
         )
 
     application_email_status = "unavailable"
@@ -347,7 +354,16 @@ async def submit_hr_application(
         workflow_status = "queued"
     except (database.DatabaseUnavailable, PsycopgError):
         logger.error(
-            "The HR-created application was saved, but its AI workflow could not be queued."
+            "The HR-created application was saved but could not be queued "
+            "for screening."
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "The candidate application was saved, but AI screening could "
+                "not be queued. Retry using the same email address and job; "
+                "the existing application will be reused."
+            ),
         )
 
     response.headers["Cache-Control"] = "no-store"

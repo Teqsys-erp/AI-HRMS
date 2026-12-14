@@ -533,9 +533,21 @@ def _pipeline_candidate(
                 )
             elif db_status == "failed":
                 delivery_status = "failed"
+            elif db_status == "sending" and int(item.get("retry_count") or 0) > 1:
+                delivery_status = "retry_pending"
             else:
                 delivery_status = "pending"
             retry_count = item.get("retry_count")
+            raw_attempt_history = item.get("attempt_history")
+            attempt_history = (
+                [
+                    attempt
+                    for attempt in raw_attempt_history
+                    if isinstance(attempt, dict)
+                ]
+                if isinstance(raw_attempt_history, list)
+                else []
+            )
             email_history.append(
                 {
                     "email_type": email_type,
@@ -557,6 +569,11 @@ def _pipeline_candidate(
                         if item.get("provider_reference")
                         else None
                     ),
+                    "provider_response": (
+                        str(item["provider_response"])
+                        if item.get("provider_response")
+                        else None
+                    ),
                     "error_code": (
                         str(item["error_code"])
                         if item.get("error_code")
@@ -572,6 +589,7 @@ def _pipeline_candidate(
                         if isinstance(retry_count, int)
                         else 0
                     ),
+                    "attempt_history": attempt_history,
                     "retryable": (
                         db_status == "failed"
                         and item.get("error_code")

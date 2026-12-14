@@ -13,6 +13,7 @@ from app.services.smtp_email import (
     SMTP_REFERENCE_PREFIX,
     SMTPConfigurationError,
     SMTPDeliveryError,
+    SMTPDeliveryResult,
     send_smtp_email,
 )
 
@@ -51,10 +52,12 @@ class FrappeEmailDeliveryError(FrappeAIUnavailable):
         *,
         provider_reference: str | None,
         confirmed_not_delivered: bool,
+        provider_response: str | None = None,
     ) -> None:
         super().__init__(message)
         self.provider_reference = provider_reference
         self.confirmed_not_delivered = confirmed_not_delivered
+        self.provider_response = provider_response
 
 
 @dataclass(frozen=True)
@@ -332,7 +335,7 @@ async def send_interview_invitation(
     candidate_name: str,
     job_title: str,
     interview_url: str,
-) -> str:
+) -> SMTPDeliveryResult:
     from html import escape
 
     escaped_name = escape(candidate_name)
@@ -360,7 +363,7 @@ async def send_application_confirmation(
     email: str,
     candidate_name: str,
     job_title: str,
-) -> str:
+) -> SMTPDeliveryResult:
     from html import escape
 
     content = (
@@ -391,7 +394,7 @@ async def send_aptitude_invitation(
     passing_percentage: int,
     resume_score: int,
     deadline: str,
-) -> str:
+) -> SMTPDeliveryResult:
     from html import escape
 
     escaped_url = escape(exam_url, quote=True)
@@ -433,7 +436,7 @@ async def send_resume_rejection(
     candidate_name: str,
     job_title: str,
     resume_score: int,
-) -> str:
+) -> SMTPDeliveryResult:
     from html import escape
 
     content = (
@@ -464,7 +467,7 @@ async def send_aptitude_result_notification(
     passed: bool,
     score: int,
     percentage: float,
-) -> str:
+) -> SMTPDeliveryResult:
     from html import escape
 
     if passed:
@@ -500,7 +503,7 @@ async def send_final_status_notification(
     candidate_name: str,
     job_title: str,
     decision: str,
-) -> str:
+) -> SMTPDeliveryResult:
     from html import escape
 
     content = (
@@ -523,7 +526,7 @@ async def _send_candidate_email(
     email: str,
     subject: str,
     content: str,
-) -> str:
+) -> SMTPDeliveryResult:
     try:
         result = await send_smtp_email(
             recipient=email,
@@ -531,7 +534,7 @@ async def _send_candidate_email(
             text_content=content,
             html_content=content,
         )
-        return result.provider_reference
+        return result
     except SMTPConfigurationError as error:
         raise FrappeConfigurationError(
             "SMTP integration is not configured."
@@ -541,6 +544,7 @@ async def _send_candidate_email(
             str(error),
             provider_reference=error.provider_reference,
             confirmed_not_delivered=error.confirmed_not_delivered,
+            provider_response=error.provider_response,
         ) from error
 
 

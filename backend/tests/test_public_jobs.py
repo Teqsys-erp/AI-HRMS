@@ -547,16 +547,17 @@ class PublicApplicationServiceTests(unittest.IsolatedAsyncioTestCase):
                 return_value=client,
             ),
         ):
-            with self.assertRaises(DuplicateApplication):
-                await submit_public_application(
-                    job_id="JOB-TEST",
-                    application=application,
-                    filename="resume.pdf",
-                    mime_type="application/pdf",
-                    resume_content=b"%PDF-1.7\n",
-                )
+            retry = await submit_public_application(
+                job_id="JOB-TEST",
+                application=application,
+                filename="resume.pdf",
+                mime_type="application/pdf",
+                resume_content=b"%PDF-1.7\n",
+            )
+            self.assertFalse(retry.created)
+            self.assertEqual(retry.applicant_id, "APP-TEST")
 
-    async def test_application_rejects_duplicate_email_and_job(self) -> None:
+    async def test_application_reuses_existing_email_and_job_record(self) -> None:
         client = FakeFrappeApplicationClient(duplicate_email_job=True)
         application = self._application(cover_letter="")
 
@@ -570,15 +571,16 @@ class PublicApplicationServiceTests(unittest.IsolatedAsyncioTestCase):
                 return_value=client,
             ),
         ):
-            with self.assertRaises(DuplicateApplication):
-                await submit_public_application(
-                    job_id="JOB-TEST",
-                    application=application,
-                    filename="resume.pdf",
-                    mime_type="application/pdf",
-                    resume_content=b"%PDF-1.7\n",
-                )
+            existing = await submit_public_application(
+                job_id="JOB-TEST",
+                application=application,
+                filename="resume.pdf",
+                mime_type="application/pdf",
+                resume_content=b"%PDF-1.7\n",
+            )
 
+        self.assertFalse(existing.created)
+        self.assertEqual(existing.applicant_id, "APP-EXISTING")
         self.assertIsNone(client.created_record)
 
     async def test_application_rejects_duplicate_phone_and_job(self) -> None:
@@ -634,12 +636,24 @@ class PublicApplicationServiceTests(unittest.IsolatedAsyncioTestCase):
                 return_exceptions=True,
             )
 
+        self.assertEqual(len(results), 2)
+        self.assertTrue(
+            all(isinstance(result, ApplicationSubmissionResult) for result in results)
+        )
         self.assertEqual(
-            sum(isinstance(result, ApplicationSubmissionResult) for result in results),
+            sum(
+                result.created is True
+                for result in results
+                if isinstance(result, ApplicationSubmissionResult)
+            ),
             1,
         )
         self.assertEqual(
-            sum(isinstance(result, DuplicateApplication) for result in results),
+            sum(
+                result.created is False
+                for result in results
+                if isinstance(result, ApplicationSubmissionResult)
+            ),
             1,
         )
 
@@ -968,24 +982,9 @@ class PublicApplicationRouteTests(unittest.TestCase):
                 headers={"Idempotency-Key": key},
             )
 
-        self.assertEqual(response.status_code, 201)
-        self.assertEqual(
-            response.json(),
-            {
-                "status": "Application submitted",
-                "applicant_id": "APP-TEST",
-                "application_status": "created",
-                "ai_workflow_status": "unavailable",
-                "ai_workflow_message": (
-                    "Your application was saved, but AI screening could not be "
-                    "queued. Please contact the recruitment team if you need an update."
-                ),
-                "application_email_status": "unavailable",
-                "application_email_message": (
-                    "The application was saved, but email delivery could not be confirmed."
-                ),
-            },
-        )
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("application was saved", response.json()["detail"])
+        self.assertIn("existing application will be reused", response.json()["detail"])
         self.assertEqual(submit.await_args.kwargs["job_id"], "JOB-TEST")
         self.assertEqual(submit.await_args.kwargs["source"], "Website Listing")
         self.assertEqual(
@@ -993,6 +992,100 @@ class PublicApplicationRouteTests(unittest.TestCase):
             "Interested in this role.",
         )
         self.assertNotIn("file_url", response.text)
+
+    def test_public_resubmission_requeues_existing_application_without_duplication(self) -> None:
+        job = PublicJobDetails(
+            id="JOB-TEST",
+            title="Test opening",
+            company="Test organization",
+        )
+        with (
+            patch(
+                "app.routes.public_jobs.get_public_job",
+                new=AsyncMock(return_value=job),
+            ),
+            patch(
+                "app.routes.public_jobs.submit_public_application",
+                new=AsyncMock(
+                    return_value=ApplicationSubmissionResult(
+                        created=False,
+                        applicant_id="APP-EXISTING",
+                    )
+                ),
+            ),
+            patch(
+                "app.routes.public_jobs.database.queue_workflow"
+            ) as queue_workflow,
+            patch(
+                "app.routes.public_jobs.send_application_confirmation_once",
+                new_callable=AsyncMock,
+                return_value="sent",
+            ) as confirmation,
+        ):
+            response = self.client.post(
+                "/api/public/jobs/JOB-TEST/applications",
+                data=self.valid_fields(),
+                files={"resume": ("candidate.pdf", b"%PDF-1.7", "application/pdf")},
+                headers={"Idempotency-Key": str(uuid.uuid4())},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["applicant_id"], "APP-EXISTING")
+        self.assertEqual(response.json()["ai_workflow_status"], "queued")
+        queue_workflow.assert_called_once_with(
+            applicant_id="APP-EXISTING",
+            job_id="JOB-TEST",
+            job_snapshot=job.model_dump(mode="json"),
+        )
+        confirmation.assert_awaited_once()
+
+    def test_hr_manual_application_queues_same_existing_pipeline(self) -> None:
+        job_snapshot = {
+            "name": "JOB-TEST",
+            "title": "Test opening",
+            "description": "Test description",
+        }
+        with (
+            patch(
+                "app.routes.public_jobs.require_hr_user",
+                new=AsyncMock(return_value="hr@example.com"),
+            ),
+            patch(
+                "app.routes.public_jobs.get_hr_job_snapshot",
+                new=AsyncMock(return_value=job_snapshot),
+            ),
+            patch(
+                "app.routes.public_jobs.submit_public_application",
+                new=AsyncMock(
+                    return_value=ApplicationSubmissionResult(
+                        created=True,
+                        applicant_id="APP-MANUAL",
+                    )
+                ),
+            ) as submit,
+            patch(
+                "app.routes.public_jobs.database.queue_workflow"
+            ) as queue_workflow,
+        ):
+            response = self.client.post(
+                "/api/hr/recruitment/job-openings/JOB-TEST/applications",
+                data={
+                    **self.valid_fields(),
+                    "education": "Graduate",
+                    "skills": "Python, SQL",
+                },
+                files={"resume": ("candidate.pdf", b"%PDF-1.7", "application/pdf")},
+                headers={"Idempotency-Key": str(uuid.uuid4())},
+            )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()["ai_workflow_status"], "queued")
+        self.assertEqual(submit.await_args.kwargs["source"], "Walk In")
+        queue_workflow.assert_called_once_with(
+            applicant_id="APP-MANUAL",
+            job_id="JOB-TEST",
+            job_snapshot=job_snapshot,
+        )
 
     def test_complete_local_application_flow_uses_private_frappe_upload(self) -> None:
         job = PublicJobDetails(
@@ -1037,7 +1130,7 @@ class PublicApplicationRouteTests(unittest.TestCase):
                 headers={"Idempotency-Key": str(uuid.uuid4())},
             )
 
-        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.status_code, 503)
         self.assertEqual(frappe_client.created_record["job_title"], "JOB-TEST")
         self.assertEqual(frappe_client.created_record["status"], "Open")
         self.assertEqual(frappe_client.upload_data["fieldname"], "resume_attachment")
@@ -1084,8 +1177,8 @@ class PublicApplicationRouteTests(unittest.TestCase):
                 headers={"Idempotency-Key": str(uuid.uuid4())},
             )
 
-        self.assertEqual(response.status_code, 201)
-        self.assertEqual(response.json()["status"], "Application submitted")
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("existing application will be reused", response.json()["detail"])
         authorize.assert_awaited_once()
         get_job.assert_awaited_once_with("JOB-TEST")
         self.assertEqual(submit.await_args.kwargs["job_id"], "JOB-TEST")

@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import re
 import smtplib
 import ssl
 from dataclasses import dataclass
@@ -22,10 +23,12 @@ class SMTPDeliveryError(Exception):
         *,
         provider_reference: str | None,
         confirmed_not_delivered: bool,
+        provider_response: str | None = None,
     ) -> None:
         super().__init__(message)
         self.provider_reference = provider_reference
         self.confirmed_not_delivered = confirmed_not_delivered
+        self.provider_response = provider_response
 
 
 @dataclass(frozen=True)
@@ -33,6 +36,24 @@ class SMTPDeliveryResult:
     provider_reference: str
     tls_used: bool
     authentication_used: bool
+    provider_response: str | None = None
+
+
+def _safe_provider_response(
+    response: bytes | str | None,
+    recipient: str,
+) -> str | None:
+    if not isinstance(response, (bytes, str)):
+        return None
+    text = (
+        response.decode("utf-8", errors="replace")
+        if isinstance(response, bytes)
+        else response
+    )
+    text = re.sub(r"[\r\n\x00-\x1f]+", " ", text).strip()
+    text = text.replace(recipient, "[redacted email]")
+    text = re.sub(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", "[redacted email]", text)
+    return text[:500] or None
 
 
 def _message(
@@ -74,6 +95,7 @@ def _deliver(
     recipient_domain = recipient.rsplit("@", 1)[-1]
     smtp: smtplib.SMTP | smtplib.SMTP_SSL
     tls_used = False
+    provider_response: str | None = None
 
     try:
         if port == 465:
@@ -108,6 +130,10 @@ def _deliver(
                     from_name=from_name,
                 )
             )
+            provider_response = _safe_provider_response(
+                getattr(smtp, "last_reply", None),
+                recipient,
+            )
     except smtplib.SMTPAuthenticationError as error:
         logger.error(
             "SMTP authentication failed; error_type=%s; recipient_domain=%s",
@@ -118,6 +144,24 @@ def _deliver(
             "SMTP authentication failed.",
             provider_reference=None,
             confirmed_not_delivered=True,
+            provider_response=_safe_provider_response(
+                error.smtp_error,
+                recipient,
+            ),
+        ) from error
+    except smtplib.SMTPRecipientsRefused as error:
+        response = next(iter(error.recipients.values()), (None, None))[1]
+        provider_response = _safe_provider_response(response, recipient)
+        logger.error(
+            "SMTP rejected recipient; recipient_domain=%s; provider_response=%s",
+            recipient_domain,
+            _safe_provider_response(rejected_response, recipient) or "unavailable",
+        )
+        raise SMTPDeliveryError(
+            "SMTP rejected the recipient.",
+            provider_reference=reference,
+            confirmed_not_delivered=True,
+            provider_response=provider_response,
         ) from error
     except (smtplib.SMTPException, OSError, ssl.SSLError, TimeoutError) as error:
         logger.error(
@@ -129,29 +173,40 @@ def _deliver(
             "SMTP delivery failed.",
             provider_reference=None,
             confirmed_not_delivered=False,
+            provider_response=_safe_provider_response(
+                getattr(error, "smtp_error", None),
+                recipient,
+            ),
         ) from error
 
     if refused:
+        rejected_response = next(iter(refused.values()), (None, None))[1]
         logger.error(
-            "SMTP rejected recipient; recipient_domain=%s; provider_reference=%s",
+            "SMTP rejected recipient; recipient_domain=%s",
             recipient_domain,
-            reference,
         )
         raise SMTPDeliveryError(
             "SMTP rejected the recipient.",
             provider_reference=reference,
             confirmed_not_delivered=True,
+            provider_response=(
+                _safe_provider_response(rejected_response, recipient)
+                or provider_response
+            ),
         )
 
     logger.info(
-        "SMTP accepted email; recipient_domain=%s; provider_reference=%s",
+        "SMTP accepted email; recipient_domain=%s; provider_reference=%s; "
+        "provider_response=%s",
         recipient_domain,
         reference,
+        provider_response or "unavailable",
     )
     return SMTPDeliveryResult(
         provider_reference=reference,
         tls_used=tls_used,
         authentication_used=True,
+        provider_response=provider_response,
     )
 
 

@@ -66,8 +66,9 @@ async def send_admin_test_email(
         ) from error
 
     return {
-        "status": "sent",
+        "status": "accepted_by_provider",
         "message": "The SMTP server accepted the test email.",
         "tls_used": result.tls_used,
         "authentication_used": result.authentication_used,
+        "provider_response": result.provider_response,
     }

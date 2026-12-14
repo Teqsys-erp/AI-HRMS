@@ -18,6 +18,7 @@ class SMTPEmailTests(unittest.TestCase):
         smtp = MagicMock()
         smtp.__enter__.return_value = smtp
         smtp.send_message.return_value = {}
+        smtp.last_reply = b"250 OK: queued as brevo-message-id"
         settings = SimpleNamespace(
             require_smtp_credentials=lambda: (
                 "smtp.example.test",
@@ -58,6 +59,10 @@ class SMTPEmailTests(unittest.TestCase):
         self.assertTrue(result.tls_used)
         self.assertTrue(result.authentication_used)
         self.assertTrue(result.provider_reference.startswith("smtp-"))
+        self.assertEqual(
+            result.provider_response,
+            "250 OK: queued as brevo-message-id",
+        )
 
     def test_authentication_failure_is_not_reported_as_sent(self) -> None:
         smtp = MagicMock()
@@ -138,7 +143,7 @@ class AdminEmailEndpointTests(unittest.IsolatedAsyncioTestCase):
             text_content="AI-HRMS SMTP test email.",
             html_content="<p>AI-HRMS SMTP test email.</p>",
         )
-        self.assertEqual(payload["status"], "sent")
+        self.assertEqual(payload["status"], "accepted_by_provider")
         self.assertTrue(payload["tls_used"])
         self.assertTrue(payload["authentication_used"])
         self.assertEqual(response.headers["cache-control"], "no-store")

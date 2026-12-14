@@ -494,6 +494,8 @@ function CandidateProfilePage() {
                   ? 'Accepted by Provider'
                   : email.status === 'delivered'
                     ? 'Delivered'
+                    : email.status === 'retry_pending'
+                      ? 'Retry Pending'
                     : email.status === 'failed'
                       ? 'Failed'
                       : 'Pending'
@@ -526,14 +528,59 @@ function CandidateProfilePage() {
                     </span>
                   </div>
                   <div className="mt-3 grid gap-2 text-xs text-slate-500 sm:grid-cols-2">
-                    <p>Sent: {formatDate(email.sent_at ?? undefined)}</p>
-                    <p>Provider reference: {email.provider_reference ?? 'Not provided'}</p>
+                    <p>
+                      {email.status === 'accepted_by_provider'
+                        ? 'Accepted'
+                        : 'Sent'}
+                      : {formatDate(email.sent_at ?? undefined)}
+                    </p>
+                    <p>
+                      {email.provider_reference?.startsWith('smtp-')
+                        ? 'Internal SMTP reference'
+                        : 'Provider reference'}
+                      : {email.provider_reference ?? 'Not provided'}
+                    </p>
+                    {email.provider_response && (
+                      <p className="sm:col-span-2">
+                        Provider response: {email.provider_response}
+                      </p>
+                    )}
                     {email.error_code && (
                       <p className="text-rose-700">
                         Delivery error: {email.error_code.replaceAll('_', ' ')}
                       </p>
                     )}
                   </div>
+                  {email.attempt_history.length > 0 && (
+                    <div className="mt-3 border-t border-slate-200 pt-3">
+                      <p className="text-xs font-semibold text-slate-600">
+                        Email retry history
+                      </p>
+                      <ol className="mt-2 space-y-1">
+                        {email.attempt_history.map((attempt) => (
+                          <li
+                            key={attempt.attempt_number}
+                            className="text-xs text-slate-500"
+                          >
+                            Attempt {attempt.attempt_number}:{' '}
+                            {attempt.status === 'accepted'
+                              ? 'Accepted by Provider'
+                              : attempt.status.replaceAll('_', ' ')}
+                            {' · '}
+                            {formatDate(attempt.started_at)}
+                            {attempt.error_code
+                              ? ` · ${attempt.error_code.replaceAll('_', ' ')}`
+                              : ''}
+                          </li>
+                        ))}
+                      </ol>
+                    </div>
+                  )}
+                  {email.attempt_history.length === 0 && email.retry_count > 0 && (
+                    <p className="mt-3 text-xs text-slate-500">
+                      Per-attempt history is unavailable for this earlier email.
+                    </p>
+                  )}
                   {email.retryable &&
                     (email.email_type === 'aptitude_invitation' ||
                       email.email_type === 'resume_rejection') && (

@@ -209,16 +209,29 @@ class AIRecommendationDetail(AIRecommendationSummary):
     evaluation: dict[str, object]
 
 
+class EmailCommunicationAttempt(BaseModel):
+    attempt_number: int
+    status: str
+    provider_status: str | None = None
+    provider_reference: str | None = None
+    provider_response: str | None = None
+    error_code: str | None = None
+    started_at: datetime
+    completed_at: datetime | None = None
+
+
 class EmailCommunicationHistory(BaseModel):
     email_type: str
     recipient_email: str
     subject: str
     status: str
     provider_reference: str | None = None
+    provider_response: str | None = None
     error_code: str | None = None
     sent_at: datetime | None = None
     retry_count: int = 0
     retryable: bool = False
+    attempt_history: list[EmailCommunicationAttempt] = Field(default_factory=list)
 
 
 class RecruitmentPipelineCandidate(BaseModel):

@@ -15,6 +15,7 @@ from app.routes.ai_recruitment import read_recruitment_pipeline
 from app.schemas.ai_recruitment import JobCriteriaInput
 from app.services.frappe_ai import FrappeEmailDeliveryError
 from app.services.frappe_ai import FrappeApplicantNotFound
+from app.services.smtp_email import SMTPDeliveryResult
 from app.services.ai_recruitment import (
     CandidateNotEligibleForInterview,
     InvalidResume,
@@ -303,6 +304,9 @@ class ResumeScreeningTests(unittest.TestCase):
             "application_id": "APP-UNEXPECTED",
         }
         with (
+            patch(
+                "app.services.ai_recruitment.database.reconcile_stale_email_deliveries"
+            ),
             patch(
                 "app.services.ai_recruitment.database.claim_workflow",
                 side_effect=[workflow, asyncio.CancelledError()],
@@ -655,7 +659,14 @@ class ResumeScreeningTests(unittest.TestCase):
         self.assertEqual(sender.await_args.kwargs["deadline"], "2030-01-01T00:00:00+00:00")
 
     def test_confirmed_email_failure_can_be_retried_without_duplicate_send(self) -> None:
-        sender = AsyncMock(return_value="COMM-2")
+        sender = AsyncMock(
+            return_value=SMTPDeliveryResult(
+                provider_reference="smtp-2",
+                tls_used=True,
+                authentication_used=True,
+                provider_response="250 queued as message-2",
+            )
+        )
         delivery = {
             "status": "failed",
             "error_code": "provider_confirmed_not_delivered",
@@ -697,8 +708,9 @@ class ResumeScreeningTests(unittest.TestCase):
         finish.assert_called_once_with(
             application_id="APP-1",
             email_type="aptitude_invitation",
-            provider_reference="COMM-2",
+            provider_reference="smtp-2",
             provider_status="accepted",
+            provider_response="250 queued as message-2",
         )
 
     def test_confirmed_provider_failure_is_recorded_with_communication_reference(self) -> None:
@@ -736,6 +748,7 @@ class ResumeScreeningTests(unittest.TestCase):
             application_id="APP-4",
             email_type="aptitude_invitation",
             provider_reference="COMM-4",
+            provider_response=None,
             error_code="provider_confirmed_not_delivered",
         )
 

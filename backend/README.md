@@ -43,6 +43,7 @@ psql "$env:DATABASE_URL" -f migrations/005_recruitment_stage.sql
 psql "$env:DATABASE_URL" -f migrations/006_automated_recruitment_stages.sql
 psql "$env:DATABASE_URL" -f migrations/007_resume_screening_status.sql
 psql "$env:DATABASE_URL" -f migrations/008_email_delivery_history.sql
+psql "$env:DATABASE_URL" -f migrations/009_workflow_and_email_recovery.sql
 ```
 
 The public API returns only records whose Frappe `publish` field is true and
@@ -54,8 +55,10 @@ Candidates submit applications with
 `full_name`, `email`, `mobile`, optional candidate details, `cover_letter`,
 `consent`, and `resume`, plus a UUID `Idempotency-Key` header. The API creates
 a Frappe Job Applicant, links `job_title` to the Job Opening ID, checks the
-Frappe email/job pair before creation to reject duplicate applications, and
-uploads the resume as a private attachment.
+Frappe email/job pair before creation, and uploads the resume as a private
+attachment. A repeat submission for the same email and job reuses the saved
+application so a previously unqueued workflow can be queued without creating a
+duplicate.
 
 Authorized HR users can use
 `POST /api/hr/recruitment/job-openings/{job_id}/applications` with the same
@@ -101,11 +104,17 @@ Ollama failures and malformed model output return explicit errors; generated
 content must be reviewed before saving.
 
 PostgreSQL persists job criteria, screening evidence, aptitude sessions and
-answers, interview sessions and answers, email delivery records, HR decisions,
-audit events, and final evaluations. Public applications are queued after
-Frappe confirms the private resume upload. If PostgreSQL is unconfigured or a
-migration is missing, the application is still saved in Frappe and the response
-explicitly reports that AI screening was not queued.
+answers, interview sessions and answers, email delivery records and attempts,
+HR decisions, audit events, and final evaluations. Public and HR-created
+applications share the same workflow queue after Frappe confirms the private
+resume upload. If PostgreSQL is unavailable or queueing fails, the API returns
+503 rather than reporting a successful submission; retrying with the same
+email and job reuses the saved Frappe application and attempts to queue it.
+Stale workflow claims are retried up to the configured limit, then marked
+failed/Needs HR Review instead of remaining indefinitely in `processing`.
+SMTP responses and individual email attempts are stored for profile history.
+SMTP acceptance is not reported as delivery; only recorded provider delivery
+evidence can produce the `Delivered` status.
 
 The Job Postings create/edit workflow saves required skills, optional
 education/experience criteria, resume-match threshold (85% by default), online
@@ -122,9 +131,10 @@ existing candidate aptitude page. The current engine defaults to 20 MCQs, 2
 Python coding questions, a normalized 0-100% assessment score, and a 70%
 passing threshold; these settings do not match a requested 23-question, 50-mark,
 20/50 assessment format. The assessment engine has not been changed to force
-that format. Delivery retries are offered only after Frappe confirms the
-previous email was not delivered; uncertain delivery is reconciled against the
-existing Frappe Communication record before any resend.
+that format. Delivery retries are offered only after the provider confirms the
+previous email was not delivered; SMTP retry is allowed only after a confirmed
+non-delivery response. Uncertain SMTP outcomes are not resent automatically to
+avoid duplicate messages.
 
 Qualified candidates receive the configured number of role-specific MCQs and
 coding prompts. The backend stores answers and calculates MCQ and total
@@ -132,8 +142,9 @@ assessment results. Candidate Python source is stored but is never executed by
 FastAPI; until isolated coding scoring is integrated, the total assessment
 score remains pending and the candidate cannot pass the assessment or become
 interview-eligible. Exam and interview tokens are candidate-specific, expiring,
-and stored as hashes. Invitation emails are idempotent and only recorded as
-sent after Frappe reports the Communication delivery status as `Sent`.
+and stored as hashes. Invitation emails are idempotent; SMTP acceptance is
+stored separately from final delivery, and the per-attempt provider response is
+available in the candidate profile.
 
 Interview questions and evaluations use the configured Ollama model. Answers,
 scores, evidence, and recommendations are stored in PostgreSQL. The final

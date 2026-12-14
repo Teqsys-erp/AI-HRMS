@@ -733,6 +733,7 @@ def claim_email_delivery(
                 UPDATE ai_recruitment_email_deliveries
                 SET status = 'sending', retry_count = retry_count + 1,
                     error_code = NULL,
+                    provider_response = NULL,
                     recipient_email = COALESCE(%s, recipient_email),
                     subject = COALESCE(%s, subject),
                     provider_reference = COALESCE(%s, provider_reference),
@@ -746,7 +747,7 @@ def claim_email_delivery(
                         AND retry_count < 2
                     )
                   )
-                RETURNING id
+                RETURNING id, retry_count
                 """,
                 (
                     recipient_email,
@@ -756,6 +757,19 @@ def claim_email_delivery(
                     email_type,
                 ),
             ).fetchone()
+            if claimed:
+                conn.execute(
+                    """
+                    INSERT INTO ai_recruitment_email_attempts (
+                        id, delivery_id, attempt_number, status
+                    ) VALUES (%s, %s, %s, 'sending')
+                    """,
+                    (
+                        str(uuid4()),
+                        claimed["id"],
+                        claimed["retry_count"],
+                    ),
+                )
     return claimed is not None
 
 
@@ -768,7 +782,8 @@ def get_email_delivery(
         row = conn.execute(
             """
             SELECT status, provider_reference, provider_status, error_code,
-                   recipient_email, subject, sent_at, retry_count
+                   provider_response, recipient_email, subject, sent_at,
+                   retry_count
             FROM ai_recruitment_email_deliveries
             WHERE application_id = %s AND email_type = %s
             """,
@@ -784,30 +799,96 @@ def finish_email_delivery(
     provider_reference: str | None = None,
     error_code: str | None = None,
     provider_status: str | None = None,
+    provider_response: str | None = None,
 ) -> None:
     delivered = error_code is None
     with connect_database() as conn:
-        conn.execute(
-            """
-            UPDATE ai_recruitment_email_deliveries
-            SET status = %s,
-                provider_reference = COALESCE(%s, provider_reference),
-                provider_status = COALESCE(%s, provider_status),
-                error_code = %s,
-                sent_at = CASE WHEN %s THEN now() ELSE NULL END
-            WHERE application_id = %s AND email_type = %s AND status = 'sending'
-            """,
-            (
-                "sent" if delivered else "failed",
-                provider_reference,
-                provider_status,
-                error_code,
-                delivered,
-                application_id,
-                email_type,
-            ),
-        )
-        conn.commit()
+        with conn.transaction():
+            row = conn.execute(
+                """
+                UPDATE ai_recruitment_email_deliveries
+                SET status = %s,
+                    provider_reference = COALESCE(%s, provider_reference),
+                    provider_status = COALESCE(%s, provider_status),
+                    provider_response = COALESCE(%s, provider_response),
+                    error_code = %s,
+                    sent_at = CASE WHEN %s THEN now() ELSE NULL END
+                WHERE application_id = %s AND email_type = %s
+                  AND status = 'sending'
+                RETURNING id, retry_count
+                """,
+                (
+                    "sent" if delivered else "failed",
+                    provider_reference,
+                    provider_status,
+                    provider_response,
+                    error_code,
+                    delivered,
+                    application_id,
+                    email_type,
+                ),
+            ).fetchone()
+            if row:
+                conn.execute(
+                    """
+                    UPDATE ai_recruitment_email_attempts
+                    SET status = %s,
+                        provider_reference = COALESCE(%s, provider_reference),
+                        provider_status = COALESCE(%s, provider_status),
+                        provider_response = COALESCE(%s, provider_response),
+                        error_code = %s,
+                        completed_at = now()
+                    WHERE delivery_id = %s AND attempt_number = %s
+                      AND status = 'sending'
+                    """,
+                    (
+                        "accepted" if delivered else "failed",
+                        provider_reference,
+                        provider_status,
+                        provider_response,
+                        error_code,
+                        row["id"],
+                        row["retry_count"],
+                    ),
+                )
+
+
+def reconcile_stale_email_deliveries(
+    stale_after_seconds: int = 120,
+) -> int:
+    with connect_database() as conn:
+        with conn.transaction():
+            rows = conn.execute(
+                """
+                UPDATE ai_recruitment_email_deliveries d
+                SET status = 'failed',
+                    error_code = 'provider_unconfirmed',
+                    sent_at = NULL
+                WHERE d.status = 'sending'
+                  AND EXISTS (
+                      SELECT 1
+                      FROM ai_recruitment_email_attempts a
+                      WHERE a.delivery_id = d.id
+                        AND a.status = 'sending'
+                        AND a.started_at < now() - (%s * interval '1 second')
+                  )
+                RETURNING d.id, d.retry_count
+                """,
+                (stale_after_seconds,),
+            ).fetchall()
+            for row in rows:
+                conn.execute(
+                    """
+                    UPDATE ai_recruitment_email_attempts
+                    SET status = 'failed',
+                        error_code = 'provider_unconfirmed',
+                        completed_at = now()
+                    WHERE delivery_id = %s AND attempt_number = %s
+                      AND status = 'sending'
+                    """,
+                    (row["id"], row["retry_count"]),
+                )
+    return len(rows)
 
 
 def queue_workflow(
@@ -918,6 +999,37 @@ def get_workflow_id_for_application(applicant_id: str) -> str | None:
 def claim_workflow() -> dict[str, Any] | None:
     with connect_database() as conn:
         with conn.transaction():
+            conn.execute(
+                """
+                UPDATE ai_recruitment_workflows
+                SET status = 'failed',
+                    screening_status = CASE
+                        WHEN resume_score IS NULL THEN 'needs_hr_review'
+                        ELSE screening_status
+                    END,
+                    recruitment_stage = CASE
+                        WHEN resume_score IS NULL THEN 'HR Review'
+                        ELSE recruitment_stage
+                    END,
+                    error_code = COALESCE(
+                        error_code,
+                        'workflow_retry_limit_exhausted'
+                    ),
+                    screening_reasons = CASE
+                        WHEN resume_score IS NULL
+                          AND screening_reasons = '[]'::jsonb
+                        THEN jsonb_build_array(
+                            'Automated screening retries were exhausted; '
+                            'HR review is required.'
+                        )
+                        ELSE screening_reasons
+                    END,
+                    updated_at = now()
+                WHERE status = 'processing'
+                  AND retry_count >= 3
+                  AND updated_at < now() - interval '6 minutes'
+                """
+            )
             row = conn.execute(
                 """
                 SELECT id, application_id, job_id, job_snapshot
@@ -925,7 +1037,15 @@ def claim_workflow() -> dict[str, Any] | None:
                 WHERE retry_count < 3 AND (
                     status = 'pending'
                     OR (status = 'failed' AND updated_at < now() - interval '30 seconds')
-                    OR (status = 'processing' AND updated_at < now() - interval '5 minutes')
+                    OR (status = 'processing' AND updated_at < now() - interval '6 minutes')
+                    OR (
+                        status = 'needs_hr_review'
+                        AND error_code IN (
+                            'job_criteria_derivation_failed',
+                            'job_link_reconciliation_failed'
+                        )
+                        AND updated_at < now() - interval '30 seconds'
+                    )
                 )
                 ORDER BY created_at
                 LIMIT 1
@@ -938,6 +1058,14 @@ def claim_workflow() -> dict[str, Any] | None:
                 """
                 UPDATE ai_recruitment_workflows
                 SET status = 'processing', retry_count = retry_count + 1,
+                    screening_status = CASE
+                        WHEN resume_score IS NULL THEN 'pending'
+                        ELSE screening_status
+                    END,
+                    screening_completed_at = CASE
+                        WHEN resume_score IS NULL THEN NULL
+                        ELSE screening_completed_at
+                    END,
                     error_code = NULL, updated_at = now()
                 WHERE id = %s
                 """,
@@ -1504,9 +1632,29 @@ def get_recruitment_workflow(workflow_id: UUID) -> dict[str, Any] | None:
                                    'status', eh.status,
                                    'provider_status', eh.provider_status,
                                    'provider_reference', eh.provider_reference,
+                                   'provider_response', eh.provider_response,
                                    'error_code', eh.error_code,
                                    'sent_at', eh.sent_at,
-                                   'retry_count', eh.retry_count
+                                   'retry_count', eh.retry_count,
+                                   'attempt_history', COALESCE(
+                                       (
+                                           SELECT jsonb_agg(
+                                               jsonb_build_object(
+                                                   'attempt_number', ea.attempt_number,
+                                                   'status', ea.status,
+                                                   'provider_status', ea.provider_status,
+                                                   'provider_reference', ea.provider_reference,
+                                                   'provider_response', ea.provider_response,
+                                                   'error_code', ea.error_code,
+                                                   'started_at', ea.started_at,
+                                                   'completed_at', ea.completed_at
+                                               ) ORDER BY ea.attempt_number
+                                           )
+                                           FROM ai_recruitment_email_attempts ea
+                                           WHERE ea.delivery_id = eh.id
+                                       ),
+                                       '[]'::jsonb
+                                   )
                                ) ORDER BY eh.created_at
                            )
                            FROM ai_recruitment_email_deliveries eh
@@ -1721,7 +1869,14 @@ def set_workflow_failed(workflow_id: str, error_code: str) -> None:
             """
             UPDATE ai_recruitment_workflows
             SET status = 'failed',
-                screening_status = 'needs_hr_review',
+                screening_status = CASE
+                    WHEN resume_score IS NULL THEN 'needs_hr_review'
+                    ELSE screening_status
+                END,
+                recruitment_stage = CASE
+                    WHEN resume_score IS NULL THEN 'HR Review'
+                    ELSE recruitment_stage
+                END,
                 error_code = %s,
                 updated_at = now()
             WHERE id = %s
