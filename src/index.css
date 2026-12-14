@@ -1,0 +1,324 @@
+@import "tailwindcss";
+
+:root {
+  font-family:
+    Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
+    sans-serif;
+  color: #172033;
+  background: #f7f8fb;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  color-scheme: light;
+  --hrms-page-bg: #f5f6fb;
+  --hrms-surface: #ffffff;
+  --hrms-surface-soft: #f8fafc;
+  --hrms-surface-raised: #f1f5f9;
+  --hrms-border: #e2e8f0;
+  --hrms-text: #172033;
+  --hrms-muted: #64748b;
+}
+
+html[data-theme='dark'] {
+  color-scheme: dark;
+  --hrms-page-bg: #0b1220;
+  --hrms-surface: #121c2e;
+  --hrms-surface-soft: #172338;
+  --hrms-surface-raised: #1c2a40;
+  --hrms-border: #304158;
+  --hrms-text: #edf2fb;
+  --hrms-muted: #a7b5ca;
+}
+
+body {
+  min-width: 320px;
+  min-height: 100vh;
+  margin: 0;
+  background-color: var(--hrms-page-bg);
+  color: var(--hrms-text);
+}
+
+.theme-toggle-button {
+  display: grid;
+  width: 38px;
+  height: 38px;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 1px solid #e3e7f0;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.9);
+  color: #53617b;
+  cursor: pointer;
+  transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease,
+    box-shadow 180ms ease, transform 180ms ease;
+}
+
+.theme-toggle-button:hover {
+  transform: translateY(-1px);
+  border-color: #cbd4f5;
+  background: #f8f9ff;
+  color: #4f5fd1;
+}
+
+.theme-toggle-button:focus-visible {
+  outline: 3px solid rgba(117, 86, 217, 0.3);
+  outline-offset: 2px;
+}
+
+html[data-theme='dark'] .theme-toggle-button {
+  border-color: #34445c;
+  background: #172338;
+  color: #d7ddff;
+}
+
+html[data-theme='dark'] .theme-toggle-button:hover {
+  border-color: #56658d;
+  background: #202e45;
+  color: #fff;
+}
+
+.public-auth-theme-toggle {
+  position: fixed;
+  z-index: 40;
+  top: 20px;
+  right: 20px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+button,
+a {
+  -webkit-tap-highlight-color: transparent;
+}
+
+html[data-theme='dark'] .app-shell,
+html[data-theme='dark'] .app-content {
+  background-color: var(--hrms-page-bg);
+  color: var(--hrms-text);
+}
+
+html[data-theme] .app-content,
+html[data-theme] .app-content :where(*) {
+  transition-property: background-color, border-color, color, box-shadow, transform;
+  transition-duration: 180ms;
+  transition-timing-function: ease;
+}
+
+html[data-theme='dark'] .app-content [class*='bg-white'],
+html[data-theme='dark'] .app-content [class*='bg-slate-50'],
+html[data-theme='dark'] .app-content [class*='bg-[#fbfaff]'],
+html[data-theme='dark'] .app-content [class*='bg-[#f6f7fb]'],
+html[data-theme='dark'] .app-content [class*='bg-[#faf9ff]'] {
+  background-color: var(--hrms-surface) !important;
+}
+
+html[data-theme='dark'] .app-content [class~='bg-gray-50'] {
+  background-color: var(--hrms-surface-soft) !important;
+}
+
+html[data-theme='dark'] .app-content [class~='bg-slate-100'],
+html[data-theme='dark'] .app-content [class~='bg-gray-100'] {
+  background-color: var(--hrms-surface-raised) !important;
+}
+
+html[data-theme='dark'] .app-content [class~='text-slate-950'],
+html[data-theme='dark'] .app-content [class~='text-slate-900'],
+html[data-theme='dark'] .app-content [class~='text-slate-800'],
+html[data-theme='dark'] .app-content [class~='text-gray-900'],
+html[data-theme='dark'] .app-content [class~='text-gray-800'],
+html[data-theme='dark'] .app-content [class*='text-[#17152d]'] {
+  color: var(--hrms-text) !important;
+}
+
+html[data-theme='dark'] .app-content [class~='text-slate-700'],
+html[data-theme='dark'] .app-content [class~='text-slate-600'],
+html[data-theme='dark'] .app-content [class~='text-slate-500'],
+html[data-theme='dark'] .app-content [class~='text-gray-700'],
+html[data-theme='dark'] .app-content [class~='text-gray-600'],
+html[data-theme='dark'] .app-content [class~='text-gray-500'] {
+  color: var(--hrms-muted) !important;
+}
+
+html[data-theme='dark'] .app-content [class~='text-slate-400'],
+html[data-theme='dark'] .app-content [class~='text-gray-400'] {
+  color: #8494ad !important;
+}
+
+html[data-theme='dark'] .app-content [class~='border-slate-100'],
+html[data-theme='dark'] .app-content [class~='border-slate-200'],
+html[data-theme='dark'] .app-content [class~='border-slate-300'],
+html[data-theme='dark'] .app-content [class~='border-gray-100'],
+html[data-theme='dark'] .app-content [class~='border-gray-200'],
+html[data-theme='dark'] .app-content [class~='border-gray-300'],
+html[data-theme='dark'] .app-content [class~='border-violet-50'],
+html[data-theme='dark'] .app-content [class~='border-violet-100'],
+html[data-theme='dark'] .app-content [class~='border-indigo-50'],
+html[data-theme='dark'] .app-content [class~='border-indigo-100'] {
+  border-color: var(--hrms-border) !important;
+}
+
+html[data-theme='dark'] .app-content [class*='border-white'] {
+  border-color: var(--hrms-border) !important;
+}
+
+html[data-theme='dark'] .app-content [class~='bg-indigo-50'],
+html[data-theme='dark'] .app-content [class*='bg-indigo-50/'],
+html[data-theme='dark'] .app-content [class~='bg-violet-50'],
+html[data-theme='dark'] .app-content [class*='bg-violet-50/'],
+html[data-theme='dark'] .app-content [class~='bg-purple-50'],
+html[data-theme='dark'] .app-content [class~='bg-indigo-100'],
+html[data-theme='dark'] .app-content [class~='bg-violet-100'] {
+  background-color: #262344 !important;
+}
+
+html[data-theme='dark'] .app-content [class~='bg-sky-50'],
+html[data-theme='dark'] .app-content [class~='bg-blue-50'] {
+  background-color: #172d48 !important;
+}
+
+html[data-theme='dark'] .app-content [class~='bg-emerald-50'],
+html[data-theme='dark'] .app-content [class~='bg-green-50'],
+html[data-theme='dark'] .app-content [class~='bg-emerald-100'] {
+  background-color: #14332d !important;
+}
+
+html[data-theme='dark'] .app-content [class~='bg-rose-50'],
+html[data-theme='dark'] .app-content [class~='bg-red-50'],
+html[data-theme='dark'] .app-content [class~='bg-rose-100'] {
+  background-color: #3a202b !important;
+}
+
+html[data-theme='dark'] .app-content [class~='bg-amber-50'],
+html[data-theme='dark'] .app-content [class~='bg-yellow-50'] {
+  background-color: #392e1b !important;
+}
+
+html[data-theme='dark'] .app-content [class~='text-emerald-700'],
+html[data-theme='dark'] .app-content [class~='text-emerald-800'],
+html[data-theme='dark'] .app-content [class~='text-green-700'],
+html[data-theme='dark'] .app-content [class~='text-green-800'] {
+  color: #86efac !important;
+}
+
+html[data-theme='dark'] .app-content [class~='text-rose-700'],
+html[data-theme='dark'] .app-content [class~='text-rose-800'],
+html[data-theme='dark'] .app-content [class~='text-red-700'],
+html[data-theme='dark'] .app-content [class~='text-red-800'] {
+  color: #fda4af !important;
+}
+
+html[data-theme='dark'] .app-content [class~='text-amber-700'],
+html[data-theme='dark'] .app-content [class~='text-amber-800'],
+html[data-theme='dark'] .app-content [class~='text-yellow-700'],
+html[data-theme='dark'] .app-content [class~='text-yellow-800'] {
+  color: #fcd34d !important;
+}
+
+html[data-theme='dark'] .app-content [class~='text-sky-700'],
+html[data-theme='dark'] .app-content [class~='text-blue-700'] {
+  color: #93c5fd !important;
+}
+
+html[data-theme='dark'] .app-content [class~='text-indigo-600'],
+html[data-theme='dark'] .app-content [class~='text-indigo-700'],
+html[data-theme='dark'] .app-content [class~='text-indigo-800'],
+html[data-theme='dark'] .app-content [class~='text-violet-600'],
+html[data-theme='dark'] .app-content [class~='text-violet-700'],
+html[data-theme='dark'] .app-content [class~='text-violet-800'],
+html[data-theme='dark'] .app-content [class~='text-purple-600'],
+html[data-theme='dark'] .app-content [class~='text-purple-700'] {
+  color: #c4b5fd !important;
+}
+
+html[data-theme='dark'] .app-content [class*='text-[#7549df]'],
+html[data-theme='dark'] .app-content [class*='text-[#552bc5]'] {
+  color: #c4b5fd !important;
+}
+
+html[data-theme='dark'] .app-content [class~='border-slate-200/80'],
+html[data-theme='dark'] .app-content [class*='border-slate-200/'],
+html[data-theme='dark'] .app-content [class*='border-indigo-100/'],
+html[data-theme='dark'] .app-content [class*='border-violet-100/'] {
+  border-color: var(--hrms-border) !important;
+}
+
+html[data-theme='dark'] .app-content [class~='placeholder:text-slate-400']::placeholder {
+  color: #8494ad !important;
+}
+
+html[data-theme='dark'] .app-content [class~='hover:bg-slate-50']:hover,
+html[data-theme='dark'] .app-content [class~='hover:bg-slate-100']:hover {
+  background-color: var(--hrms-surface-raised) !important;
+}
+
+html[data-theme='dark'] .app-content [class~='divide-slate-100'] > :not(:last-child) {
+  border-color: var(--hrms-border) !important;
+}
+
+@keyframes hrms-bell-shake {
+  0%, 100% { transform: rotate(0); }
+  20%, 60% { transform: rotate(-10deg); }
+  40%, 80% { transform: rotate(10deg); }
+}
+
+.animate-bell-shake {
+  animation: hrms-bell-shake 650ms ease-in-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-bell-shake {
+    animation: none;
+  }
+
+  html[data-theme] .app-content *,
+  html[data-theme] .app-content *::before,
+  html[data-theme] .app-content *::after {
+    transition-duration: 0.01ms !important;
+  }
+}
+
+.app-content .manual-candidate-dialog .career-application-form {
+  margin-top: 0;
+  --careers-navy: var(--hrms-text);
+  --careers-muted: var(--hrms-muted);
+}
+
+.app-content .manual-candidate-dialog .career-application-grid > label {
+  font-size: 12px;
+}
+
+.app-content .manual-candidate-dialog .career-application-grid > label > input:not([type="checkbox"]):not([type="file"]),
+.app-content .manual-candidate-dialog .career-application-grid > label > select,
+.app-content .manual-candidate-dialog .career-application-grid > label > textarea {
+  min-height: 44px;
+  font-size: 14px;
+}
+
+.app-content .manual-candidate-dialog .career-application-heading p {
+  font-size: 13px;
+}
+
+html[data-theme='dark'] .app-content .manual-candidate-dialog .career-application-form {
+  border-color: var(--hrms-border);
+  background: var(--hrms-surface);
+}
+
+html[data-theme='dark'] .app-content .manual-candidate-dialog .career-application-grid > label > input:not([type="checkbox"]):not([type="file"]),
+html[data-theme='dark'] .app-content .manual-candidate-dialog .career-application-grid > label > select,
+html[data-theme='dark'] .app-content .manual-candidate-dialog .career-application-grid > label > textarea,
+html[data-theme='dark'] .app-content .manual-candidate-dialog .career-file-input {
+  border-color: var(--hrms-border);
+  background: var(--hrms-surface-soft);
+  color: var(--hrms-text);
+}
+
+html[data-theme='dark'] .app-content .manual-candidate-dialog .career-application-error {
+  border-color: #70404b;
+  background: #3a202b;
+  color: #fda4af;
+}

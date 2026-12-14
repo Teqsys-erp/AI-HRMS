@@ -1,0 +1,244 @@
+{
+  "planHash": "8a90dc90a530d36eb84c79f901c1f7b180a5322a2ec311f44d5aedde6340aeef",
+  "phase": "standalone",
+  "recordedAtUtc": "2026-12-04T17:10:18.4057333Z",
+  "retryCount": 3,
+  "resetBaseline": false,
+  "complete": true,
+  "result": {
+    "setupSucceeded": true,
+    "setupDurationMs": 0,
+    "setupFailureOutput": null,
+    "assertions": [
+      {
+        "name": "frontend-build",
+        "kind": "process",
+        "verificationMethod": "exit-code",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": 0,
+        "outputSample": "\r\n\u003E ai-hrms-frontend@0.0.0 build\r\n\u003E tsc -b \u0026\u0026 vite build\r\n\r\n\u001B[36mvite v8.3.8 \u001B[32mbuilding client environment for production...\u001B[36m\u001B[39m\r\ntransforming...\r\n\u2713 2187 modules transformed.\r\nrendering chunks...\r\ncomputing gzip size...\r\ndist/index.html                   0.79 kB \u2502 gzip:   0.41 kB\r\ndist/assets/index-CNs-OlhT.css  136.99 kB \u2502 gzip:  23.82 kB\r\ndist/assets/index-CH_vblEX.js   583.13 kB \u2502 gzip: 155.01 kB\r\n\r\n\u001B[33m[plugin builtin:vite-reporter] \r\n(!) Some chunks are larger than 500 kB after minification. Consider:\r\n- Using dynamic import() to code-split the application\r\n- Use build.rolldownOptions.output.codeSplitting to improve chunking: https://rolldown.rs/reference/OutputOptions.codeSplitting\r\n- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.\u001B[39m\r\n\u001B[32m\u2713 built in 941ms\u001B[39m\r\n",
+        "durationMs": 3349
+      },
+      {
+        "name": "frontend-lint",
+        "kind": "process",
+        "verificationMethod": "exit-code",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": 0,
+        "outputSample": "\r\n\u003E ai-hrms-frontend@0.0.0 lint\r\n\u003E oxlint\r\n\r\nsrc/auth/AuthContext.tsx:36:10: warning react(set-state-in-effect): Calling setState synchronously within an effect can trigger cascading renders help: Effects should synchronize React with external systems. Calling setState synchronously inside an effect starts another render and is usually unnecessary. Derive the value during render, initialize state directly, or update it from the event that caused the change. Use an effect only when synchronizing with an external system.\r\nsrc/components/CandidateApplicationForm.tsx:165:18: warning react(purity): Cannot call impure function during render help: \u0060Date\u0060 is an impure function. Calling an impure function can produce unstable results that update unpredictably when the component re-renders\r\nsrc/pages/AIRecruitmentPage.tsx:90:7: warning react(set-state-in-effect): Calling setState synchronously within an effect can trigger cascading renders help: Effects should synchronize React with external systems. Calling setState synchronously inside an effect starts another render and is usually unnecessary. Derive the value during render, initialize state directly, or update it from the event that caused the change. Use an effect only when synchronizing with an external system.\r\nsrc/pages/CandidateProfilePage.tsx:132:5: warning react(set-state-in-effect): Calling setState synchronously within an effect can trigger cascading renders help: Effects should synchronize React with external systems. Calling setState synchronously inside an effect starts another render and is usually unnecessary. Derive the value during render, initialize state directly, or update it from the event that caused the change. Use an effect only when synchronizing with an external system.\r\nsrc/pages/JobDetailsPage.tsx:144:5: warning react(set-state-in-effect): Calling setState synchronously within an effect can trigger cascading renders help: Effects should synchronize React with external systems. Calling setState synchronously inside an effect starts another render and is usually unnecessary. Derive the value during render, initialize state directly, or update it from the event that caused the change. Use an effect only when synchronizing with an external system.\r\nsrc/pages/CandidatesPage.tsx:78:7: warning react(set-state-in-effect): Calling setState synchronously within an effect can trigger cascading renders help: Effects should synchronize React with external systems. Calling setState synchronously inside an effect starts another render and is usually unnecessary. Derive the value during render, initialize state directly, or update it from the event that caused the change. Use an effect only when synchronizing with an external system.\r\n",
+        "durationMs": 1098
+      },
+      {
+        "name": "tests-pass",
+        "kind": "process",
+        "verificationMethod": "test-results",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": 0,
+        "outputSample": "\r\n\u003E ai-hrms-frontend@0.0.0 test\r\n\u003E vitest run\r\n\r\n\r\n RUN  v5.1.2 C:/Users/adity/Downloads/ai-hrms-frontend\r\n\r\n\r\n Test Files  3 passed (3)\r\n      Tests  10 passed (10)\r\n   Start at  22:40:10\r\n   Duration  414ms (tests 37%, transform 37%, import 17%, worker 8%)\r\n\r\n",
+        "durationMs": 1820,
+        "testResults": {
+          "testFramework": "vitest",
+          "runnerDetectedFrom": "package_json",
+          "testsTotal": 10,
+          "testsPassed": 10,
+          "testsFailed": 0,
+          "testsSkipped": 0,
+          "parseFailed": false
+        }
+      },
+      {
+        "name": "backend-tests-pass",
+        "kind": "process",
+        "verificationMethod": "exit-code",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": 0,
+        "outputSample": "test_endpoint_rejects_an_invalid_experience_range (test_ai_job_description.JobDescriptionGenerationTests.test_endpoint_rejects_an_invalid_experience_range) ... ok\r\ntest_endpoint_returns_clear_unavailable_status_for_missing_model (test_ai_job_description.JobDescriptionGenerationTests.test_endpoint_returns_clear_unavailable_status_for_missing_model) ... ok\r\ntest_endpoint_returns_generated_description_and_passes_all_fields (test_ai_job_description.JobDescriptionGenerationTests.test_endpoint_returns_generated_description_and_passes_all_fields) ... ok\r\ntest_invalid_model_output_is_not_returned_as_success (test_ai_job_description.JobDescriptionGenerationTests.test_invalid_model_output_is_not_returned_as_success) ... ok\r\ntest_answer_endpoint_marks_saved_response_when_evaluation_is_pending (test_ai_recruitment.ResumeScreeningTests.test_answer_endpoint_marks_saved_response_when_evaluation_is_pending) ... ok\r\ntest_criteria_save_accepts_a_draft_job_without_frappe_public_lookup (test_ai_recruitment.ResumeScreeningTests.test_criteria_save_accepts_a_draft_job_without_frappe_public_lookup) ... ok\r\ntest_extracts_docx_text (test_ai_recruitment.ResumeScreeningTests.test_extracts_docx_text) ... ok\r\ntest_hr_acceptance_is_rejected_when_any_round_has_not_passed (test_ai_recruitment.ResumeScreeningTests.test_hr_acceptance_is_rejected_when_any_round_has_not_passed) ... ok\r\ntest_hr_candidate_role_cannot_read_hr_recommendations (test_ai_recruitment.ResumeScreeningTests.test_hr_candidate_role_cannot_read_hr_recommendations) ... ok\r\ntest_hr_cannot_start_interview_before_server_verified_eligibility (test_ai_recruitment.ResumeScreeningTests.test_hr_cannot_start_interview_before_server_verified_eligibility) ... ok\r\ntest_hr_pipeline_report_resume_and_decisions_require_a_session (test_ai_recruitment.ResumeScreeningTests.test_hr_pipeline_report_resume_and_decisions_require_a_session) ... ok\r\ntest_hr_recommendations_require_a_session (test_ai_recruitment.ResumeScreeningTests.test_hr_recommendations_require_a_session) ... ok\r\ntest_interview_questions_are_grounded_in_resume_and_job (test_ai_recruitment.ResumeScreeningTests.test_interview_questions_are_grounded_in_resume_and_job) ... ok\r\ntest_invalid_candidate_interview_link_is_not_accepted (test_ai_recruitment.ResumeScreeningTests.test_invalid_candidate_interview_link_is_not_accepted) ... ok\r\ntest_job_criteria_default_to_configured_recruitment_rounds (test_ai_recruitment.ResumeScreeningTests.test_job_criteria_default_to_configured_recruitment_rounds) ... ok\r\ntest_job_criteria_reject_unsupported_coding_configuration (test_ai_recruitment.ResumeScreeningTests.test_job_criteria_reject_unsupported_coding_configuration) ... ok\r\ntest_missing_mandatory_experience_stays_for_hr_review (test_ai_recruitment.ResumeScreeningTests.test_missing_mandatory_experience_stays_for_hr_review) ... ok\r\ntest_rejects_non_descending_recommendation_thresholds (test_ai_recruitment.ResumeScreeningTests.test_rejects_non_descending_recommendation_thresholds) ... ok\r\ntest_rejects_unsupported_legacy_doc_for_ai_parsing (test_ai_recruitment.ResumeScreeningTests.test_rejects_unsupported_legacy_doc_for_ai_parsing) ... ok\r\ntest_score_uses_only_resume_quotes_as_evidence (test_ai_recruitment.ResumeScreeningTests.test_score_uses_only_resume_quotes_as_evidence) ... ok\r\ntest_expired_attempt_is_scored_and_follow_up_is_processed (test_aptitude_exam.AptitudeExpiryWorkerTests.test_expired_attempt_is_scored_and_follow_up_is_processed) ... ok\r\ntest_generates_configured_mcq_count_with_four_choices (test_aptitude_exam.AptitudeQuestionGenerationTests.test_generates_configured_mcq_count_with_four_choices) ... ok\r\ntest_generates_configured_python_coding_prompts (test_aptitude_exam.AptitudeQuestionGenerationTests.test_generates_configured_python_coding_prompts) ... ok\r\ntest_rejects_ambiguous_or_invalid_question_options (test_aptitude_exam.AptitudeQuestionGenerationTests.test_rejects_ambiguous_or_invalid_question_options) ... ok\r\ntest_rejects_question_count_outside_job_configuration (test_aptitude_exam.AptitudeQuestionGenerationTests.test_rejects_question_count_ou\n\u2026[truncated]",
+        "durationMs": 2540
+      },
+      {
+        "name": "frontend-home-serves",
+        "kind": "http-probe",
+        "verificationMethod": "http-status",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": null,
+        "outputSample": "HTTP 200\n\u003C!doctype html\u003E\n\u003Chtml lang=\u0022en\u0022\u003E\n  \u003Chead\u003E\n    \u003Cscript type=\u0022module\u0022\u003Eimport { injectIntoGlobalHook } from \u0022/@react-refresh\u0022;\ninjectIntoGlobalHook(window);\nwindow.$RefreshReg$ = () =\u003E {};\nwindow.$RefreshSig$ = () =\u003E (type) =\u003E type;\u003C/script\u003E\n\n    \u003Cscript type=\u0022module\u0022 src=\u0022/@vite/client\u0022\u003E\u003C/script\u003E\n\n    \u003Cmeta charset=\u0022UTF-8\u0022 /\u003E\n    \u003Clink rel=\u0022icon\u0022 type=\u0022image/svg\u002Bxml\u0022 href=\u0022/favicon.svg\u0022 /\u003E\n    \u003Cmeta name=\u0022viewport\u0022 content=\u0022width=device-width, initial-scale=1.0\u0022 /\u003E\n    \u003Ctitle\u003Eai-hrms-frontend\u003C/title\u003E\n    \u003Cscript\u003E\n      try {\n        const theme = localStorage.getItem(\u0027ai-hrms.theme\u0027) === \u0027dark\u0027 ? \u0027dark\u0027 : \u0027light\u0027\n        document.documentElement.dataset.theme = theme\n        document.documentElement.style.colorScheme = theme\n      } catch {\n        document.documentElement.dataset.theme = \u0027light\u0027\n      }\n    \u003C/script\u003E\n  \u003C/head\u003E\n  \u003Cbody\u003E\n    \u003Cdiv id=\u0022root\u0022\u003E\u003C/div\u003E\n    \u003Cscript type=\u0022module\u0022 src=\u0022/src/main.tsx\u0022\u003E\u003C/script\u003E\n  \u003C/body\u003E\n\u003C/html\u003E\n\n--- server output ---\n\r\n\u003E ai-hrms-frontend@0.0.0 dev\r\n\u003E vite --host 127.0.0.1 --port 5188 --strictPort\r\n\r\n\r\n  \u001B[32m\u001B[1mVITE\u001B[22m v8.3.8\u001B[39m  \u001B[2mready in \u001B[0m\u001B[1m432\u001B[22m\u001B[2m\u001B[0m ms\u001B[22m\r\n\r\n  \u001B[32m\u279C\u001B[39m  \u001B[1mLocal\u001B[22m:   \u001B[36mhttp://127.0.0.1:\u001B[1m5188\u001B[22m/\u001B[39m\r\n",
+        "durationMs": 1579
+      },
+      {
+        "name": "careers-route-serves",
+        "kind": "http-probe",
+        "verificationMethod": "http-status",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": null,
+        "outputSample": "HTTP 200\n\u003C!doctype html\u003E\n\u003Chtml lang=\u0022en\u0022\u003E\n  \u003Chead\u003E\n    \u003Cscript type=\u0022module\u0022\u003Eimport { injectIntoGlobalHook } from \u0022/@react-refresh\u0022;\ninjectIntoGlobalHook(window);\nwindow.$RefreshReg$ = () =\u003E {};\nwindow.$RefreshSig$ = () =\u003E (type) =\u003E type;\u003C/script\u003E\n\n    \u003Cscript type=\u0022module\u0022 src=\u0022/@vite/client\u0022\u003E\u003C/script\u003E\n\n    \u003Cmeta charset=\u0022UTF-8\u0022 /\u003E\n    \u003Clink rel=\u0022icon\u0022 type=\u0022image/svg\u002Bxml\u0022 href=\u0022/favicon.svg\u0022 /\u003E\n    \u003Cmeta name=\u0022viewport\u0022 content=\u0022width=device-width, initial-scale=1.0\u0022 /\u003E\n    \u003Ctitle\u003Eai-hrms-frontend\u003C/title\u003E\n    \u003Cscript\u003E\n      try {\n        const theme = localStorage.getItem(\u0027ai-hrms.theme\u0027) === \u0027dark\u0027 ? \u0027dark\u0027 : \u0027light\u0027\n        document.documentElement.dataset.theme = theme\n        document.documentElement.style.colorScheme = theme\n      } catch {\n        document.documentElement.dataset.theme = \u0027light\u0027\n      }\n    \u003C/script\u003E\n  \u003C/head\u003E\n  \u003Cbody\u003E\n    \u003Cdiv id=\u0022root\u0022\u003E\u003C/div\u003E\n    \u003Cscript type=\u0022module\u0022 src=\u0022/src/main.tsx\u0022\u003E\u003C/script\u003E\n  \u003C/body\u003E\n\u003C/html\u003E\n",
+        "durationMs": 200
+      },
+      {
+        "name": "applications-route-serves",
+        "kind": "http-probe",
+        "verificationMethod": "http-status",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": null,
+        "outputSample": "HTTP 200\n\u003C!doctype html\u003E\n\u003Chtml lang=\u0022en\u0022\u003E\n  \u003Chead\u003E\n    \u003Cscript type=\u0022module\u0022\u003Eimport { injectIntoGlobalHook } from \u0022/@react-refresh\u0022;\ninjectIntoGlobalHook(window);\nwindow.$RefreshReg$ = () =\u003E {};\nwindow.$RefreshSig$ = () =\u003E (type) =\u003E type;\u003C/script\u003E\n\n    \u003Cscript type=\u0022module\u0022 src=\u0022/@vite/client\u0022\u003E\u003C/script\u003E\n\n    \u003Cmeta charset=\u0022UTF-8\u0022 /\u003E\n    \u003Clink rel=\u0022icon\u0022 type=\u0022image/svg\u002Bxml\u0022 href=\u0022/favicon.svg\u0022 /\u003E\n    \u003Cmeta name=\u0022viewport\u0022 content=\u0022width=device-width, initial-scale=1.0\u0022 /\u003E\n    \u003Ctitle\u003Eai-hrms-frontend\u003C/title\u003E\n    \u003Cscript\u003E\n      try {\n        const theme = localStorage.getItem(\u0027ai-hrms.theme\u0027) === \u0027dark\u0027 ? \u0027dark\u0027 : \u0027light\u0027\n        document.documentElement.dataset.theme = theme\n        document.documentElement.style.colorScheme = theme\n      } catch {\n        document.documentElement.dataset.theme = \u0027light\u0027\n      }\n    \u003C/script\u003E\n  \u003C/head\u003E\n  \u003Cbody\u003E\n    \u003Cdiv id=\u0022root\u0022\u003E\u003C/div\u003E\n    \u003Cscript type=\u0022module\u0022 src=\u0022/src/main.tsx\u0022\u003E\u003C/script\u003E\n  \u003C/body\u003E\n\u003C/html\u003E\n",
+        "durationMs": 80
+      },
+      {
+        "name": "public-careers-api-serves",
+        "kind": "http-probe",
+        "verificationMethod": "http-status",
+        "passed": true,
+        "timedOut": false,
+        "skipped": false,
+        "skippedReason": null,
+        "exitCode": null,
+        "outputSample": "HTTP 200\n[{\u0022id\u0022:\u0022HR-OPN-2026-0010\u0022,\u0022title\u0022:\u0022ML\u0022,\u0022company\u0022:\u0022AMBARNATH JAI-HIND CO-OP. BANK LTD.\u0022,\u0022designation\u0022:\u0022Engineer\u0022,\u0022department\u0022:\u0022Production\u0022,\u0022location\u0022:\u0022Anywhere\u0022,\u0022employment_type\u0022:\u0022Full-time\u0022,\u0022posted_on\u0022:\u00222026-12-03 22:31:50.873404\u0022,\u0022closes_on\u0022:null,\u0022experience\u0022:\u00222-6 years\u0022,\u0022description\u0022:\u0022Job Overview\\nAbout the Role\\nResponsibilities\\nRequired Qualifications\\nPreferred Qualifications\\nWhat We Offer\\n\\nRequired Skills:\\nStrong knowledge of Python programming.\\n\\nUnderstanding of Machine Learning algorithms and concepts.\\n\\nExperience with NumPy, Pandas, Scikit-learn and Matplotlib.\\n\\nKnowledge of data preprocessing, feature engineering and model evaluation.\\n\\nBasic understanding of Statistics and Probability.\\n\\nKnowledge of SQL and database management.\\n\\nPreferred Skills:\\nKnowledge of Deep Learning and Neural Networks.\\n\\nExperience with TensorFlow, Keras or PyTorch.\\n\\nUnderstanding of NLP and Generative AI.\\n\\nKnowledge of OpenCV and Computer Vision.\\n\\nExperience with Flask or FastAPI.\\n\\nFamiliarity with Git, GitHub and cloud platforms.\\n\\nEducation Requirements:\\nBachelor\u0027s degree in Computer Science, Artificial Intelligence, Data Science, Information Technology or a related field.\\n\\nB.Tech / B.E. / M.Tech / M.Sc. candidates are preferred.\\n\\nFreshers with relevant projects and practical knowledge can apply.\\n\\nAdditional Requirements:\\nStrong analytical and problem-solving skills.\\n\\nGood communication and teamwork abilities.\\n\\nAbility to learn new technologies quickly.\\n\\nKnowledge of real-world Machine Learning applications.\\n\\nStrong programming and debugging skills.\\n\\nWillingness to work on challenging projects.\\n\\nApproved What We Offer:\\nCompetitive salary package.\\n\\nHands-on experience with real-world AI/ML projects.\\n\\nLearning and professional development opportunities.\\n\\nMentorship from experienced professionals.\\n\\nCollaborative and supportive work environment.\\n\\nCareer growth opportunities.\\n\\nCertificate and Letter of Experience (as applicable).\\n\\nResponsibilities:\\nCollect, clean and preprocess datasets.\\n\\nDevelop, train and evaluate Machine Learning models.\\n\\nPerform Exploratory Data Analysis (EDA).\\n\\nImprove model accuracy and optimize performance.\\n\\nWork with AI/ML engineers and development teams.\\n\\nImplement and integrate ML models into applications.\\n\\nPrepare technical documentation and project reports.\\n\\nResearch new ML techniques and technologies.\u0022},{\u0022id\u0022:\u0022HR-OPN-2026-0008\u0022,\u0022title\u0022:\u0022ML Engineer\u0022,\u0022company\u0022:\u0022AMBARNATH JAI-HIND CO-OP. BANK LTD.\u0022,\u0022designation\u0022:\u0022Engineer\u0022,\u0022department\u0022:\u0022Production\u0022,\u0022location\u0022:\u0022Anywhere\u0022,\u0022employment_type\u0022:\u0022Full-time\u0022,\u0022posted_on\u0022:\u00222026-11-23 13:32:20.449935\u0022,\u0022closes_on\u0022:null,\u0022experience\u0022:\u00223-5 years\u0022,\u0022description\u0022:\u0022Job Title\\nML Engineer\\n\\nJob Overview\\nThe Engineer role is within the Production department. The expected job level is Senior. The employment type is Full-time. The location is Anywhere.\\n\\nAbout the Role\\nThis role designs and deploys scalable machine learning models to enhance product performance. It focuses on optimizing model accuracy while ensuring robustness across diverse data environments. The position bridges advanced algorithmic development with real-world business outcomes.\\n\\nKey Responsibilities\\n- Design, implement, and maintain production-grade machine learning pipelines that handle large-scale datasets efficiently.\\n- Develop and deploy high-performance models using Python-based frameworks to solve complex business problems.\\n- Conduct rigorous model validation through statistical analysis and cross-validation techniques to ensure reliability.\\n- Collaborate with data scientists and engineers to integrate machine learning solutions into existing product systems.\\n- Optimize model performance by refining feature engineering strategies and preprocessing pipelines for improved accuracy.\\n- Monitor model drift in production environments and implement proactive retraining mechanisms to maintain predictive quality.\\n- Document technical decisions and model architectures to ensure reproducibility and facilitate future iter\n\u2026[truncated]",
+        "durationMs": 2468
+      }
+    ],
+    "executions": [
+      {
+        "source": "frontend-build",
+        "resolvedExecutable": "C:\\Program Files\\nodejs\\npm.CMD",
+        "args": [
+          "run",
+          "build"
+        ],
+        "cwd": "C:\\Users\\adity\\Downloads\\ai-hrms-frontend",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32"
+      },
+      {
+        "source": "frontend-lint",
+        "resolvedExecutable": "C:\\Program Files\\nodejs\\npm.CMD",
+        "args": [
+          "run",
+          "lint"
+        ],
+        "cwd": "C:\\Users\\adity\\Downloads\\ai-hrms-frontend",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32"
+      },
+      {
+        "source": "tests-pass",
+        "resolvedExecutable": "C:\\Program Files\\nodejs\\npm.CMD",
+        "args": [
+          "test"
+        ],
+        "cwd": "C:\\Users\\adity\\Downloads\\ai-hrms-frontend",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32"
+      },
+      {
+        "source": "backend-tests-pass",
+        "resolvedExecutable": "C:\\Users\\adity\\AppData\\Local\\Programs\\Python\\Python311\\python.EXE",
+        "args": [
+          "-m",
+          "unittest",
+          "discover",
+          "-s",
+          "tests",
+          "-v"
+        ],
+        "cwd": "C:\\Users\\adity\\Downloads\\ai-hrms-frontend\\backend",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32"
+      },
+      {
+        "source": "frontend-home-serves",
+        "resolvedExecutable": "C:\\Program Files\\nodejs\\npm.CMD",
+        "args": [
+          "run",
+          "dev",
+          "--",
+          "--host",
+          "127.0.0.1",
+          "--port",
+          "5188",
+          "--strictPort"
+        ],
+        "cwd": "C:\\Users\\adity\\Downloads\\ai-hrms-frontend",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32"
+      },
+      {
+        "source": "careers-route-serves",
+        "resolvedExecutable": "C:\\Program Files\\nodejs\\npm.CMD",
+        "args": [
+          "run",
+          "dev",
+          "--",
+          "--host",
+          "127.0.0.1",
+          "--port",
+          "5188",
+          "--strictPort"
+        ],
+        "cwd": "C:\\Users\\adity\\Downloads\\ai-hrms-frontend",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32"
+      },
+      {
+        "source": "applications-route-serves",
+        "resolvedExecutable": "C:\\Program Files\\nodejs\\npm.CMD",
+        "args": [
+          "run",
+          "dev",
+          "--",
+          "--host",
+          "127.0.0.1",
+          "--port",
+          "5188",
+          "--strictPort"
+        ],
+        "cwd": "C:\\Users\\adity\\Downloads\\ai-hrms-frontend",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32"
+      },
+      {
+        "source": "public-careers-api-serves",
+        "resolvedExecutable": "C:\\Users\\adity\\AppData\\Local\\Programs\\Python\\Python311\\python.EXE",
+        "args": [
+          "-m",
+          "uvicorn",
+          "app.main:app",
+          "--host",
+          "127.0.0.1",
+          "--port",
+          "18000"
+        ],
+        "cwd": "C:\\Users\\adity\\Downloads\\ai-hrms-frontend\\backend",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32"
+      }
+    ]
+  }
+}

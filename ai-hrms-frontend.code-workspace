@@ -1,0 +1,11 @@
+{
+	"folders": [
+		{
+			"path": "."
+		},
+		{
+			"path": "../phase0-nextjs-bff"
+		}
+	],
+	"settings": {}
+}
