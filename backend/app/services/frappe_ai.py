@@ -69,6 +69,7 @@ class FrappeApplicationMaterial:
     job_id: str
     resume_filename: str
     resume_content: bytes
+    frappe_job_id: str | None = None
 
 
 def _credentials() -> tuple[str, dict[str, str]]:
@@ -110,6 +111,8 @@ def _response_record(payload: object) -> Mapping[str, object]:
 async def get_application_material(
     applicant_id: str,
     expected_job_id: str,
+    *,
+    resume_file_url: str | None = None,
 ) -> FrappeApplicationMaterial:
     base_url, headers = _credentials()
     try:
@@ -137,13 +140,13 @@ async def get_application_material(
                     "The application is not linked to the expected job opening."
                 )
             actual_job_id = record.get("job_title")
-            if actual_job_id != expected_job_id:
+            if resume_file_url is None and actual_job_id != expected_job_id:
                 if not isinstance(actual_job_id, str) or not actual_job_id.strip():
                     raise FrappeAIUnavailable(
                         "Frappe did not return the applicant job opening."
                     )
                 raise FrappeApplicationJobMismatch(actual_job_id.strip())
-            resume_url = record.get("resume_attachment")
+            resume_url = resume_file_url or record.get("resume_attachment")
             if not isinstance(resume_url, str) or not resume_url.startswith(
                 "/private/files/"
             ):
@@ -250,6 +253,9 @@ async def get_application_material(
                 job_id=expected_job_id,
                 resume_filename=filename,
                 resume_content=content,
+                frappe_job_id=(
+                    actual_job_id if isinstance(actual_job_id, str) else None
+                ),
             )
     except FrappeConfigurationError:
         raise
@@ -275,7 +281,8 @@ async def get_applicant_summary(applicant_id: str) -> dict[str, str]:
                     "fields": (
                         '["name","applicant_name","email_id","phone_number","status",'
                         '"resume_attachment","custom_application_status",'
-                        '"custom_application_date","cover_letter","creation"]'
+                        '"custom_application_date","cover_letter","creation",'
+                        '"job_title"]'
                     )
                 },
             )
@@ -307,6 +314,7 @@ async def get_applicant_summary(applicant_id: str) -> dict[str, str]:
     application_status = record.get("custom_application_status")
     frappe_status = record.get("status")
     application_date = record.get("custom_application_date") or record.get("creation")
+    job_id = record.get("job_title")
     cover_letter = record.get("cover_letter")
     return {
         "candidate_name": name.strip(),
@@ -324,6 +332,7 @@ async def get_applicant_summary(applicant_id: str) -> dict[str, str]:
             if hasattr(application_date, "isoformat")
             else str(application_date or "")
         ),
+        "job_id": job_id.strip() if isinstance(job_id, str) else "",
         "cover_letter": cover_letter.strip() if isinstance(cover_letter, str) else "",
     }
 

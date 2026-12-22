@@ -44,6 +44,7 @@ psql "$env:DATABASE_URL" -f migrations/006_automated_recruitment_stages.sql
 psql "$env:DATABASE_URL" -f migrations/007_resume_screening_status.sql
 psql "$env:DATABASE_URL" -f migrations/008_email_delivery_history.sql
 psql "$env:DATABASE_URL" -f migrations/009_workflow_and_email_recovery.sql
+psql "$env:DATABASE_URL" -f migrations/010_resume_screening_integrity.sql
 ```
 
 The public API returns only records whose Frappe `publish` field is true and
@@ -54,11 +55,16 @@ Candidates submit applications with
 `POST /api/public/jobs/{job_id}/applications` using multipart fields
 `full_name`, `email`, `mobile`, optional candidate details, `cover_letter`,
 `consent`, and `resume`, plus a UUID `Idempotency-Key` header. The API creates
-a Frappe Job Applicant, links `job_title` to the Job Opening ID, checks the
-Frappe email/job pair before creation, and uploads the resume as a private
-attachment. A repeat submission for the same email and job reuses the saved
-application so a previously unqueued workflow can be queued without creating a
-duplicate.
+a Frappe Job Applicant, links `job_title` to the Job Opening ID, checks email
+and normalized phone against existing candidates before creation, and uploads
+the resume as a private attachment. A repeat submission for the same candidate
+and opening reuses the saved applicant and reports
+`application_status` as `existing` so a previously unqueued workflow can be
+resumed without creating a duplicate or sending a second confirmation email.
+The current Frappe schema
+has no separate Job Application DocType, so a candidate already linked to a
+different opening receives a conflict response; the integration does not
+overwrite the existing `job_title` or create a duplicate Job Applicant.
 
 Authorized HR users can use
 `POST /api/hr/recruitment/job-openings/{job_id}/applications` with the same
@@ -115,6 +121,14 @@ failed/Needs HR Review instead of remaining indefinitely in `processing`.
 SMTP responses and individual email attempts are stored for profile history.
 SMTP acceptance is not reported as delivery; only recorded provider delivery
 evidence can produce the `Delivered` status.
+
+Resume matching scores use the percentage of unique required job skills backed
+by verified resume evidence, rounded to the nearest integer from 0 to 100.
+Screening with no verifiable skill, project, or certification evidence has no
+score and is routed to HR review rather than being treated as a zero-score
+rejection. Completed rejections, eligible screenings, and HR reviews are stored
+as distinct workflow outcomes; only completed eligible/rejected screenings
+trigger the corresponding candidate email.
 
 The Job Postings create/edit workflow saves required skills, optional
 education/experience criteria, resume-match threshold (85% by default), online

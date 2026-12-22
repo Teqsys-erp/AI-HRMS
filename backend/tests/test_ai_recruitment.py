@@ -3,7 +3,7 @@ import unittest
 from decimal import Decimal
 from io import BytesIO
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from docx import Document
 from fastapi import Response
@@ -11,13 +11,14 @@ from fastapi.testclient import TestClient
 
 from app import database
 from app.main import app
-from app.routes.ai_recruitment import read_recruitment_pipeline
+from app.routes.ai_recruitment import _pipeline_candidate, read_recruitment_pipeline
 from app.schemas.ai_recruitment import JobCriteriaInput
 from app.services.frappe_ai import FrappeEmailDeliveryError
 from app.services.frappe_ai import FrappeApplicantNotFound
 from app.services.smtp_email import SMTPDeliveryResult
 from app.services.ai_recruitment import (
     CandidateNotEligibleForInterview,
+    IncompleteResumeScreening,
     InvalidResume,
     InterviewEvaluationPending,
     _generate_interview_questions,
@@ -136,6 +137,182 @@ class ResumeScreeningTests(unittest.TestCase):
         self.assertTrue(result["eligible_for_interview"])
         self.assertTrue(result["screening_evidence"]["eligible_for_assessment"])
 
+    def test_paraphrased_model_evidence_uses_exact_resume_term_context(self) -> None:
+        resume_text = "I built backend services using Python and FastAPI."
+        result = _verified_screening(
+            {
+                "skills": [
+                    {"name": "Python", "evidence": "Used Python for backend work"},
+                    {"name": "FastAPI", "evidence": "Built APIs with FastAPI"},
+                    {"name": "Rust", "evidence": "Built systems with Rust"},
+                ],
+                "experience": None,
+                "education": [],
+            },
+            resume_text=resume_text,
+            criteria={
+                "required_skills": ["Python", "FastAPI", "Rust"],
+                "minimum_experience_years": None,
+                "required_education": None,
+                "resume_score_threshold": 85,
+            },
+        )
+
+        self.assertEqual(result["resume_score"], 67)
+        self.assertEqual(
+            [skill["name"] for skill in result["matched_skills"]],
+            ["Python", "FastAPI"],
+        )
+        self.assertTrue(
+            all(skill["evidence"] in resume_text for skill in result["matched_skills"])
+        )
+        self.assertEqual(result["missing_skills"], ["Rust"])
+
+    def test_skill_matching_normalizes_common_wording_variations(self) -> None:
+        resume_text = (
+            "Skills: Git & GitHub; ReactJS; problem-solving; RESTful API; "
+            "Java Script; Postgres."
+        )
+        result = _verified_screening(
+            {
+                "skills": [],
+                "experience": None,
+                "education": [],
+            },
+            resume_text=resume_text,
+            criteria={
+                "required_skills": [
+                    "Git and GitHub",
+                    "React.js",
+                    "Problem Solving",
+                    "REST API",
+                    "JavaScript",
+                    "PostgreSQL",
+                ],
+                "minimum_experience_years": None,
+                "required_education": None,
+                "resume_score_threshold": 85,
+            },
+        )
+
+        self.assertEqual(result["resume_score"], 100)
+        self.assertEqual(result["screening_status"], "shortlisted")
+        self.assertEqual(
+            [skill["name"] for skill in result["matched_skills"]],
+            [
+                "Git and GitHub",
+                "React.js",
+                "Problem Solving",
+                "REST API",
+                "JavaScript",
+                "PostgreSQL",
+            ],
+        )
+        self.assertEqual(result["missing_skills"], [])
+        self.assertTrue(
+            all(
+                skill["evidence"] in resume_text
+                for skill in result["matched_skills"]
+            )
+        )
+
+    def test_education_is_recovered_from_exact_resume_evidence(self) -> None:
+        resume_text = (
+            "Python. Education: B.Tech \u2013 Artificial Intelligence & Data Science."
+        )
+        result = _verified_screening(
+            {
+                "skills": [],
+                "experience": None,
+                "education": [],
+            },
+            resume_text=resume_text,
+            criteria={
+                "required_skills": ["Python"],
+                "minimum_experience_years": 0,
+                "required_education": (
+                    "B.Tech / BE in Computer Science, IT, AI & Data Science "
+                    "or equivalent."
+                ),
+                "resume_score_threshold": 85,
+            },
+        )
+
+        self.assertEqual(result["resume_score"], 100)
+        self.assertEqual(result["screening_status"], "shortlisted")
+        self.assertIsNone(result["screening_evidence"]["experience_years"])
+        self.assertIn(
+            "No minimum experience is required.",
+            result["screening_reasons"],
+        )
+        self.assertEqual(
+            result["screening_evidence"]["education"],
+            [
+                {
+                    "qualification": (
+                        "B.Tech \u2013 Artificial Intelligence & Data Science"
+                    ),
+                    "evidence": (
+                        "B.Tech \u2013 Artificial Intelligence & Data Science"
+                    ),
+                }
+            ],
+        )
+
+    def test_unverified_required_education_returns_incomplete_without_score(
+        self,
+    ) -> None:
+        with self.assertRaisesRegex(
+            IncompleteResumeScreening,
+            "Required education could not be verified",
+        ):
+            _verified_screening(
+                {
+                    "skills": [{"name": "Python", "evidence": "Python"}],
+                    "experience": None,
+                    "education": [],
+                },
+                resume_text="Python is used in my projects.",
+                criteria={
+                    "required_skills": ["Python"],
+                    "minimum_experience_years": 0,
+                    "required_education": "B.Tech in Computer Science.",
+                    "resume_score_threshold": 85,
+                },
+            )
+
+    def test_degree_and_field_must_be_in_the_same_education_evidence(self) -> None:
+        resume_text = (
+            "Python. B.Tech in Electrical Engineering. "
+            "AI & Data Science used in a project."
+        )
+        with self.assertRaisesRegex(
+            IncompleteResumeScreening,
+            "Required education could not be verified",
+        ):
+            _verified_screening(
+                {
+                    "skills": [{"name": "Python", "evidence": "Python"}],
+                    "experience": None,
+                    "education": [
+                        {
+                            "qualification": "B.Tech in Electrical Engineering",
+                            "evidence": resume_text,
+                        }
+                    ],
+                },
+                resume_text=resume_text,
+                criteria={
+                    "required_skills": ["Python"],
+                    "minimum_experience_years": 0,
+                    "required_education": (
+                        "B.Tech / BE in Computer Science, IT, AI & Data Science "
+                        "or equivalent."
+                    ),
+                    "resume_score_threshold": 85,
+                },
+            )
+
     def test_resume_scores_follow_actual_required_skill_matches(self) -> None:
         required_skills = [f"Skill {index}" for index in range(1, 14)]
         resume_skills = [
@@ -159,6 +336,138 @@ class ResumeScreeningTests(unittest.TestCase):
 
         self.assertEqual(result["resume_score"], 92)
         self.assertTrue(result["eligible_for_interview"])
+
+    def test_case_insensitive_duplicate_requirements_do_not_inflate_score(self) -> None:
+        result = _verified_screening(
+            {
+                "skills": [{"name": "Python", "evidence": "Python"}],
+                "experience": None,
+                "education": [],
+            },
+            resume_text="Python is used in my projects.",
+            criteria={
+                "required_skills": ["Python", "python"],
+                "minimum_experience_years": None,
+                "required_education": None,
+                "resume_score_threshold": 85,
+            },
+        )
+
+        self.assertEqual(result["resume_score"], 100)
+        self.assertEqual(
+            result["matched_skills"],
+            [{"name": "Python", "evidence": "Python"}],
+        )
+
+    def test_no_verified_job_evidence_is_incomplete_not_a_zero_score(self) -> None:
+        with self.assertRaises(IncompleteResumeScreening):
+            _verified_screening(
+                {
+                    "skills": [],
+                    "experience": None,
+                    "education": [],
+                    "projects": [],
+                    "certifications": [],
+                },
+                resume_text="A readable resume with no extractable evidence.",
+                criteria={
+                    "required_skills": ["Python"],
+                    "minimum_experience_years": None,
+                    "required_education": None,
+                    "resume_score_threshold": 85,
+                },
+            )
+
+    def test_pipeline_never_marks_missing_score_as_passed_or_rejected(self) -> None:
+        workflow = {
+            "id": "00000000-0000-4000-8000-000000000001",
+            "application_id": "APP-TEST",
+            "job_id": "JOB-TEST",
+            "job_snapshot": {"title": "Engineer"},
+            "status": "failed",
+            "created_at": "2026-12-19T00:00:00+00:00",
+            "resume_score": None,
+            "screening_status": "needs_hr_review",
+            "screening_evidence": {
+                "eligible_for_assessment": True,
+                "criteria": {"resume_score_threshold": 85},
+            },
+            "screening_reasons": [
+                "Resume screening did not complete; HR review is required."
+            ],
+        }
+
+        candidate = _pipeline_candidate(
+            workflow,
+            {
+                "candidate_name": "Candidate",
+                "email": "candidate@example.test",
+                "resume_attachment": "/private/files/resume.pdf",
+            },
+        )
+
+        self.assertEqual(candidate.screening_status, "needs_hr_review")
+        self.assertEqual(candidate.status, "needs_hr_review")
+        self.assertIsNone(candidate.resume_score)
+        self.assertFalse(candidate.eligible_for_assessment)
+
+    def test_pipeline_rejects_only_with_a_valid_below_threshold_score(self) -> None:
+        workflow = {
+            "id": "00000000-0000-4000-8000-000000000001",
+            "application_id": "APP-TEST",
+            "job_id": "JOB-TEST",
+            "job_snapshot": {"title": "Engineer"},
+            "status": "needs_hr_review",
+            "created_at": "2026-12-19T00:00:00+00:00",
+            "resume_score": 0,
+            "screening_status": "rejected",
+            "screening_evidence": {
+                "eligible_for_assessment": False,
+                "criteria": {"resume_score_threshold": 85},
+            },
+            "screening_reasons": ["No required skill evidence matched."],
+        }
+
+        candidate = _pipeline_candidate(
+            workflow,
+            {
+                "candidate_name": "Candidate",
+                "email": "candidate@example.test",
+                "resume_attachment": "/private/files/resume.pdf",
+            },
+        )
+
+        self.assertEqual(candidate.screening_status, "rejected")
+        self.assertEqual(candidate.status, "completed")
+        self.assertEqual(candidate.resume_score, 0)
+        self.assertFalse(candidate.eligible_for_assessment)
+
+    def test_screening_persistence_uses_distinct_outcome_states(self) -> None:
+        connection = MagicMock()
+        connection.__enter__.return_value = connection
+
+        with patch(
+            "app.database.connect_database",
+            return_value=connection,
+        ):
+            database.save_screening_result(
+                workflow_id="workflow-rejected",
+                resume_score=42,
+                matched_skills=[],
+                missing_skills=["Python"],
+                screening_reasons=["Below the configured threshold."],
+                screening_evidence={"eligible_for_assessment": False},
+                eligible_for_interview=False,
+                screening_status="rejected",
+            )
+
+        update_parameters = connection.execute.call_args_list[0].args[1]
+        self.assertEqual(update_parameters[0], "completed")
+        self.assertEqual(
+            update_parameters[6],
+            "Not Qualified for Aptitude",
+        )
+        self.assertEqual(update_parameters[7], "rejected")
 
     def test_exact_85_percent_is_eligible(self) -> None:
         required_skills = [f"Skill {index}" for index in range(1, 21)]
@@ -199,25 +508,24 @@ class ResumeScreeningTests(unittest.TestCase):
         self.assertEqual(map_frontend_status_to_frappe("Accepted"), "Offered")
 
     def test_missing_mandatory_experience_stays_for_hr_review(self) -> None:
-        result = _verified_screening(
-            {
-                "skills": [{"name": "Python", "evidence": "Python"}],
-                "experience": None,
-                "education": [],
-            },
-            resume_text="Python is used in my projects.",
-            criteria={
-                "required_skills": ["Python"],
-                "minimum_experience_years": 2,
-                "required_education": None,
-                "resume_score_threshold": 50,
-            },
-        )
-
-        self.assertEqual(result["resume_score"], 100)
-        self.assertFalse(result["eligible_for_interview"])
-        self.assertEqual(result["screening_status"], "needs_hr_review")
-        self.assertIn("HR review is required.", result["screening_reasons"][-1])
+        with self.assertRaisesRegex(
+            IncompleteResumeScreening,
+            "Required experience could not be verified",
+        ):
+            _verified_screening(
+                {
+                    "skills": [{"name": "Python", "evidence": "Python"}],
+                    "experience": None,
+                    "education": [],
+                },
+                resume_text="Python is used in my projects.",
+                criteria={
+                    "required_skills": ["Python"],
+                    "minimum_experience_years": 2,
+                    "required_education": None,
+                    "resume_score_threshold": 50,
+                },
+            )
 
     def test_uncertain_screening_does_not_send_rejection_email(self) -> None:
         workflow = {
@@ -289,11 +597,7 @@ class ResumeScreeningTests(unittest.TestCase):
         ):
             asyncio.run(_screen_workflow(workflow))
 
-        self.assertEqual(save_result.call_args.kwargs["resume_score"], 100)
-        self.assertEqual(
-            save_result.call_args.kwargs["screening_status"],
-            "needs_hr_review",
-        )
+        save_result.assert_not_called()
         mark_review.assert_called_once()
         send_rejection.assert_not_awaited()
         self.assertEqual(update_status.await_args.kwargs["application_status"], "HR Review")
@@ -302,6 +606,7 @@ class ResumeScreeningTests(unittest.TestCase):
         workflow = {
             "id": "workflow-unexpected",
             "application_id": "APP-UNEXPECTED",
+            "job_id": "JOB-UNEXPECTED",
         }
         with (
             patch(
@@ -319,6 +624,10 @@ class ResumeScreeningTests(unittest.TestCase):
             patch(
                 "app.services.ai_recruitment.database.set_workflow_failed"
             ) as set_failed,
+            patch(
+                "app.services.ai_recruitment.update_candidate_application_status",
+                new_callable=AsyncMock,
+            ) as update_status,
             self.assertLogs("app.services.ai_recruitment", level="ERROR") as logs,
         ):
             with self.assertRaises(asyncio.CancelledError):
@@ -327,6 +636,11 @@ class ResumeScreeningTests(unittest.TestCase):
         set_failed.assert_called_once_with(
             "workflow-unexpected",
             "unexpected_screening_error",
+        )
+        update_status.assert_awaited_once_with(
+            applicant_id="APP-UNEXPECTED",
+            job_id="JOB-UNEXPECTED",
+            application_status="HR Review",
         )
         self.assertIn("RuntimeError", logs.output[0])
         self.assertNotIn("candidate@example.test", logs.output[0])
@@ -387,6 +701,98 @@ class ResumeScreeningTests(unittest.TestCase):
         )
         self.assertEqual(
             sync_status.await_args_list[1].kwargs["application_status"],
+            "HR Review",
+        )
+
+    def test_empty_model_evidence_is_needs_review_without_email(self) -> None:
+        workflow = {
+            "id": "workflow-empty-evidence",
+            "application_id": "APP-EMPTY-EVIDENCE",
+            "job_id": "JOB-EMPTY-EVIDENCE",
+            "job_snapshot": {
+                "title": "Engineer",
+                "description": "Required skills: Python.",
+            },
+        }
+        criteria = {
+            "required_skills": ["Python"],
+            "minimum_experience_years": None,
+            "required_education": None,
+            "resume_score_threshold": 85,
+            "aptitude_passing_percentage": 70,
+            "mcq_question_count": 20,
+            "coding_question_count": 2,
+        }
+        material = SimpleNamespace(
+            applicant_id="APP-EMPTY-EVIDENCE",
+            applicant_name="Candidate",
+            email="candidate@example.test",
+            phone="",
+            resume_filename="resume.pdf",
+            resume_content=b"resume",
+        )
+        with (
+            patch(
+                "app.services.ai_recruitment.database.get_job_criteria",
+                return_value=criteria,
+            ),
+            patch(
+                "app.services.ai_recruitment.get_application_material",
+                new_callable=AsyncMock,
+                return_value=material,
+            ),
+            patch(
+                "app.services.ai_recruitment.update_candidate_application_status",
+                new_callable=AsyncMock,
+            ) as update_status,
+            patch(
+                "app.services.ai_recruitment.extract_resume_text",
+                return_value="A readable resume with no extractable evidence.",
+            ),
+            patch(
+                "app.services.ai_recruitment.remove_personal_details",
+                return_value="A readable resume with no extractable evidence.",
+            ),
+            patch(
+                "app.services.ai_recruitment._ollama_json",
+                new_callable=AsyncMock,
+                return_value={
+                    "skills": [],
+                    "experience": None,
+                    "education": [],
+                    "projects": [],
+                    "certifications": [],
+                },
+            ),
+            patch(
+                "app.services.ai_recruitment.database.mark_needs_hr_review"
+            ) as mark_review,
+            patch(
+                "app.services.ai_recruitment.database.save_screening_result"
+            ) as save_result,
+            patch(
+                "app.services.ai_recruitment.send_resume_rejection_once",
+                new_callable=AsyncMock,
+            ) as send_rejection,
+            patch(
+                "app.services.ai_recruitment._ensure_aptitude_invitation",
+                new_callable=AsyncMock,
+            ) as ensure_invitation,
+        ):
+            asyncio.run(_screen_workflow(workflow))
+
+        mark_review.assert_called_once_with(
+            "workflow-empty-evidence",
+            "Resume screening produced no verifiable job-related skill evidence; "
+            "HR review is required.",
+            error_code="screening_evidence_incomplete",
+        )
+        save_result.assert_not_called()
+        send_rejection.assert_not_awaited()
+        ensure_invitation.assert_not_awaited()
+        self.assertEqual(update_status.await_count, 2)
+        self.assertEqual(
+            update_status.await_args.kwargs["application_status"],
             "HR Review",
         )
 

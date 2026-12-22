@@ -129,6 +129,8 @@ export type RecruitmentPipelineCandidate = {
   missing_skills: string[]
   assessment_invitation_status: string | null
   assessment_invitation_error: string | null
+  application_confirmation_status: string | null
+  application_confirmation_error: string | null
   resume_email_status: string | null
   resume_email_error: string | null
   email_history: EmailCommunicationHistory[]
@@ -985,6 +987,12 @@ function parsePipelineCandidate(value: unknown): RecruitmentPipelineCandidate {
     missing_skills: stringArray(value.missing_skills),
     assessment_invitation_status: optionalString(value.assessment_invitation_status),
     assessment_invitation_error: optionalString(value.assessment_invitation_error),
+    application_confirmation_status: optionalString(
+      value.application_confirmation_status,
+    ),
+    application_confirmation_error: optionalString(
+      value.application_confirmation_error,
+    ),
     resume_email_status: optionalString(value.resume_email_status),
     resume_email_error: optionalString(value.resume_email_error),
     email_history: Array.isArray(value.email_history)

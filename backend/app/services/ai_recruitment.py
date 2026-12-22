@@ -6,6 +6,8 @@ import json
 import logging
 import math
 import re
+import traceback
+import unicodedata
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -61,6 +63,10 @@ class AIRecruitmentUnavailable(Exception):
 
 
 class InvalidResume(Exception):
+    pass
+
+
+class IncompleteResumeScreening(Exception):
     pass
 
 
@@ -204,15 +210,228 @@ def _valid_evidence(value: object, source_text: str) -> str | None:
     return evidence
 
 
+_EDUCATION_DEGREE_GROUPS = (
+    ("b tech", "btech", "bachelor of technology"),
+    ("b e", "be", "bachelor of engineering"),
+)
+_EDUCATION_FIELD_GROUPS = (
+    ("computer science", "cs"),
+    ("information technology", "it"),
+    ("ai and data science", "artificial intelligence and data science", "ai and ds"),
+)
+
+
+def _normalized_match_text(value: str) -> str:
+    normalized = unicodedata.normalize("NFKC", value).casefold()
+    normalized = re.sub(r"\breact\s*\.?\s*js\b", "react js", normalized)
+    normalized = re.sub(r"\bbtech\b", "b tech", normalized)
+    normalized = re.sub(r"\bjava\s*script\b", "javascript", normalized)
+    normalized = normalized.replace("&", " and ").replace("/", " and ")
+    tokens = re.findall(r"[^\W_]+", normalized)
+    normalized = " ".join(tokens)
+    normalized = re.sub(r"(?<!\w)restful api(?!\w)", "rest api", normalized)
+    return re.sub(r"(?<!\w)postgres(?!\w)", "postgresql", normalized)
+
+
+def _term_pattern(term: str) -> re.Pattern[str] | None:
+    normalized = unicodedata.normalize("NFKC", term).casefold()
+    normalized = re.sub(r"\breact\s*\.?\s*js\b", "react js", normalized)
+    normalized = re.sub(r"\bbtech\b", "b tech", normalized)
+    normalized = normalized.replace("&", " and ").replace("/", " and ")
+    tokens = re.findall(r"[^\W_]+", normalized)
+    if not tokens:
+        return None
+
+    pattern = [r"(?<!\w)", re.escape(tokens[0])]
+    for index, token in enumerate(tokens[1:], start=1):
+        previous = tokens[index - 1]
+        if token == "and":
+            pattern.append(r"\s*(?:and\b|&|/|\+)\s*")
+        elif previous == "and":
+            pattern.append(re.escape(token))
+        else:
+            separator = (
+                r"[\W_]*"
+                if (previous, token) in {("b", "tech"), ("b", "e"), ("react", "js")}
+                else r"[\W_]+"
+            )
+            pattern.extend((separator, re.escape(token)))
+    pattern.append(r"(?!\w)")
+    return re.compile("".join(pattern), flags=re.IGNORECASE)
+
+
+def _source_term_candidates(term: str) -> tuple[str, ...]:
+    candidates = [term]
+    normalized = _normalized_match_text(term)
+    if normalized == "rest api":
+        candidates.append("RESTful API")
+    elif normalized == "postgresql":
+        candidates.append("Postgres")
+    elif normalized == "javascript":
+        candidates.append("Java Script")
+    return tuple(candidates)
+
+
+def _source_term_matches(
+    source_text: str,
+    term: str,
+) -> list[re.Match[str]]:
+    matches: list[re.Match[str]] = []
+    seen_spans: set[tuple[int, int]] = set()
+    for candidate in _source_term_candidates(term):
+        pattern = _term_pattern(candidate)
+        if pattern is None:
+            continue
+        for match in pattern.finditer(source_text):
+            span = match.span()
+            if span not in seen_spans:
+                matches.append(match)
+                seen_spans.add(span)
+    return matches
+
+
+def _source_evidence_for_term(source_text: str, term: str) -> str | None:
+    matches = _source_term_matches(source_text, term)
+    if not matches:
+        return None
+    match = matches[0]
+
+    boundaries = (".", "!", "?", ";", "|", "\n", chr(0x2022))
+    sentence_start = max(
+        source_text.rfind(boundary, 0, match.start())
+        for boundary in boundaries
+    ) + 1
+    sentence_ends = [
+        position
+        for boundary in boundaries
+        for position in (source_text.find(boundary, match.end()),)
+        if position >= 0
+    ]
+    sentence_end = min(sentence_ends) + 1 if sentence_ends else len(source_text)
+    if sentence_end - sentence_start > 300:
+        sentence_start = max(sentence_start, match.start() - 120)
+        sentence_end = min(sentence_end, match.end() + 120)
+    return source_text[sentence_start:sentence_end].strip(
+        " \t\r\n|;" + chr(0x2022)
+    ) or None
+
+
 def _contains_job_term(text: str, term: str) -> bool:
-    normalized_text = text.casefold()
-    normalized_term = term.casefold().strip()
-    if not normalized_term:
+    normalized_text = _normalized_match_text(text)
+    normalized_term = _normalized_match_text(term)
+    if not normalized_text or not normalized_term:
         return False
-    return re.search(
-        rf"(?<![\w]){re.escape(normalized_term)}(?![\w])",
-        normalized_text,
-    ) is not None
+    return f" {normalized_term} " in f" {normalized_text} "
+
+
+def _matching_group_indexes(
+    text: str,
+    groups: tuple[tuple[str, ...], ...],
+) -> set[int]:
+    return {
+        index
+        for index, aliases in enumerate(groups)
+        if any(_contains_job_term(text, alias) for alias in aliases)
+    }
+
+
+def _education_matches_requirement(
+    candidate_education: str,
+    required_education: str,
+) -> bool:
+    required_degrees = _matching_group_indexes(
+        required_education,
+        _EDUCATION_DEGREE_GROUPS,
+    )
+    required_fields = _matching_group_indexes(
+        required_education,
+        _EDUCATION_FIELD_GROUPS,
+    )
+    if not required_degrees and not required_fields:
+        return _contains_job_term(candidate_education, required_education)
+
+    candidate_degrees = _matching_group_indexes(
+        candidate_education,
+        _EDUCATION_DEGREE_GROUPS,
+    )
+    candidate_fields = _matching_group_indexes(
+        candidate_education,
+        _EDUCATION_FIELD_GROUPS,
+    )
+    matching_degrees = required_degrees & candidate_degrees
+    matching_fields = required_fields & candidate_fields
+    if required_degrees and required_fields:
+        for degree_index in matching_degrees:
+            degree_matches = [
+                match
+                for alias in _EDUCATION_DEGREE_GROUPS[degree_index]
+                for match in _source_term_matches(candidate_education, alias)
+            ]
+            for field_index in matching_fields:
+                field_matches = [
+                    match
+                    for alias in _EDUCATION_FIELD_GROUPS[field_index]
+                    for match in _source_term_matches(candidate_education, alias)
+                ]
+                for degree_match in degree_matches:
+                    for field_match in field_matches:
+                        start = min(degree_match.end(), field_match.end())
+                        end = max(degree_match.start(), field_match.start())
+                        if end - start <= 240 and not re.search(
+                            r"[.!?;\n]",
+                            candidate_education[start:end],
+                        ):
+                            return True
+        return False
+    return (
+        (not required_degrees or bool(matching_degrees))
+        and (not required_fields or bool(matching_fields))
+    )
+
+
+def _source_education_for_requirement(
+    source_text: str,
+    required_education: str,
+) -> dict[str, str] | None:
+    required_degrees = _matching_group_indexes(
+        required_education,
+        _EDUCATION_DEGREE_GROUPS,
+    )
+    required_fields = _matching_group_indexes(
+        required_education,
+        _EDUCATION_FIELD_GROUPS,
+    )
+    if not required_degrees or not required_fields:
+        return None
+
+    for degree_index in required_degrees:
+        degree_matches = [
+            match
+            for alias in _EDUCATION_DEGREE_GROUPS[degree_index]
+            for match in _source_term_matches(source_text, alias)
+        ]
+        for field_index in required_fields:
+            field_matches = [
+                match
+                for alias in _EDUCATION_FIELD_GROUPS[field_index]
+                for match in _source_term_matches(source_text, alias)
+            ]
+            for degree_match in degree_matches:
+                for field_match in field_matches:
+                    start = min(degree_match.start(), field_match.start())
+                    end = max(degree_match.end(), field_match.end())
+                    if end - start > 240:
+                        continue
+                    evidence = source_text[start:end].strip()
+                    if _education_matches_requirement(
+                        evidence,
+                        required_education,
+                    ):
+                        return {
+                            "qualification": evidence,
+                            "evidence": evidence,
+                        }
+    return None
 
 
 def _verified_screening(
@@ -241,14 +460,16 @@ def _verified_screening(
             continue
         name = item.get("name")
         evidence = _valid_evidence(item.get("evidence"), resume_text)
-        if (
-            isinstance(name, str)
-            and name.strip()
-            and len(name) <= 100
-            and evidence
-            and name.casefold().strip() in evidence.casefold()
-        ):
-            verified_skills.append({"name": name.strip(), "evidence": evidence})
+        if isinstance(name, str) and name.strip() and len(name) <= 100:
+            source_evidence = _source_evidence_for_term(resume_text, name)
+            if (
+                not evidence
+                or not _contains_job_term(evidence, name)
+                or (len(evidence) > 180 and source_evidence)
+            ):
+                evidence = source_evidence
+            if evidence:
+                verified_skills.append({"name": name.strip(), "evidence": evidence})
 
     verified_education: list[dict[str, str]] = []
     for item in raw_education:
@@ -260,12 +481,13 @@ def _verified_screening(
             isinstance(qualification, str)
             and qualification.strip()
             and len(qualification) <= 300
-            and evidence
-            and qualification.casefold().strip() in evidence.casefold()
         ):
-            verified_education.append(
-                {"qualification": qualification.strip(), "evidence": evidence}
-            )
+            if not evidence or not _contains_job_term(evidence, qualification):
+                evidence = _source_evidence_for_term(resume_text, qualification)
+            if evidence:
+                verified_education.append(
+                    {"qualification": qualification.strip(), "evidence": evidence}
+                )
 
     verified_projects: list[dict[str, str]] = []
     for item in raw_projects:
@@ -273,14 +495,11 @@ def _verified_screening(
             continue
         name = item.get("name")
         evidence = _valid_evidence(item.get("evidence"), resume_text)
-        if (
-            isinstance(name, str)
-            and name.strip()
-            and len(name) <= 150
-            and evidence
-            and name.casefold().strip() in evidence.casefold()
-        ):
-            verified_projects.append({"name": name.strip(), "evidence": evidence})
+        if isinstance(name, str) and name.strip() and len(name) <= 150:
+            if not evidence or not _contains_job_term(evidence, name):
+                evidence = _source_evidence_for_term(resume_text, name)
+            if evidence:
+                verified_projects.append({"name": name.strip(), "evidence": evidence})
 
     verified_certifications: list[dict[str, str]] = []
     for item in raw_certifications:
@@ -288,16 +507,13 @@ def _verified_screening(
             continue
         name = item.get("name")
         evidence = _valid_evidence(item.get("evidence"), resume_text)
-        if (
-            isinstance(name, str)
-            and name.strip()
-            and len(name) <= 150
-            and evidence
-            and name.casefold().strip() in evidence.casefold()
-        ):
-            verified_certifications.append(
-                {"name": name.strip(), "evidence": evidence}
-            )
+        if isinstance(name, str) and name.strip() and len(name) <= 150:
+            if not evidence or not _contains_job_term(evidence, name):
+                evidence = _source_evidence_for_term(resume_text, name)
+            if evidence:
+                verified_certifications.append(
+                    {"name": name.strip(), "evidence": evidence}
+                )
 
     experience_years: float | None = None
     experience_evidence: str | None = None
@@ -323,11 +539,16 @@ def _verified_screening(
             ):
                 experience_years = float(raw_years)
 
-    requirements = [
-        skill.strip()
-        for skill in criteria.get("required_skills", [])
-        if isinstance(skill, str) and skill.strip()
-    ]
+    requirements: list[str] = []
+    seen_requirements: set[str] = set()
+    for skill in criteria.get("required_skills", []):
+        if not isinstance(skill, str) or not skill.strip():
+            continue
+        requirement = skill.strip()
+        normalized_requirement = _normalized_match_text(requirement)
+        if normalized_requirement not in seen_requirements:
+            requirements.append(requirement)
+            seen_requirements.add(normalized_requirement)
     if not requirements:
         raise AIRecruitmentUnavailable("No required job skills were configured.")
 
@@ -338,17 +559,37 @@ def _verified_screening(
         *verified_projects,
         *verified_certifications,
     ]
+
     for requirement in requirements:
-        normalized = requirement.casefold()
-        match = next(
+        model_match = next(
             (
                 skill
                 for skill in verified_evidence
-                if _contains_job_term(skill["name"], normalized)
-                or _contains_job_term(skill["evidence"], normalized)
+                if _contains_job_term(skill["name"], requirement)
+                or _contains_job_term(skill["evidence"], requirement)
             ),
             None,
         )
+        evidence = _source_evidence_for_term(resume_text, requirement)
+        model_name_matches = (
+            model_match is not None
+            and _contains_job_term(model_match["name"], requirement)
+        )
+        match = (
+            model_match
+            if model_name_matches
+            else {"name": requirement, "evidence": evidence}
+            if evidence
+            else model_match
+        )
+        if evidence and match and not model_name_matches:
+            if not any(
+                _normalized_match_text(skill["name"])
+                == _normalized_match_text(requirement)
+                for skill in verified_skills
+            ):
+                verified_skills.append(match)
+            verified_evidence.append(match)
         if match:
             matched_skills.append(
                 {"name": requirement, "evidence": match["evidence"]}
@@ -362,10 +603,12 @@ def _verified_screening(
     ]
     meets_mandatory = True
     minimum_experience = criteria.get("minimum_experience_years")
-    if minimum_experience is not None:
+    if minimum_experience is not None and float(minimum_experience) > 0:
         if experience_years is None:
-            meets_mandatory = False
-            reasons.append("Required experience could not be verified from resume evidence.")
+            raise IncompleteResumeScreening(
+                "Required experience could not be verified from resume evidence; "
+                "HR review is required."
+            )
         elif experience_years < float(minimum_experience):
             meets_mandatory = False
             reasons.append(
@@ -374,17 +617,35 @@ def _verified_screening(
             )
         else:
             reasons.append("Resume evidence meets the minimum experience criterion.")
+    else:
+        reasons.append("No minimum experience is required.")
 
     required_education = criteria.get("required_education")
     if required_education:
+        source_education = _source_education_for_requirement(
+            resume_text,
+            required_education,
+        )
+        if source_education and not any(
+            _education_matches_requirement(
+                f"{item['qualification']} {item['evidence']}",
+                required_education,
+            )
+            for item in verified_education
+        ):
+            verified_education.append(source_education)
         education_match = any(
-            required_education.casefold() in item["qualification"].casefold()
-            or required_education.casefold() in item["evidence"].casefold()
+            _education_matches_requirement(
+                f"{item['qualification']} {item['evidence']}",
+                required_education,
+            )
             for item in verified_education
         )
         if not education_match:
-            meets_mandatory = False
-            reasons.append("Required education could not be verified from resume evidence.")
+            raise IncompleteResumeScreening(
+                "Required education could not be verified from resume evidence; "
+                "HR review is required."
+            )
         else:
             reasons.append("Resume evidence meets the required education criterion.")
 
@@ -911,8 +1172,14 @@ async def _deliver_email_once(
     recipient_email: str | None = None,
     subject: str | None = None,
 ) -> str:
+    if workflow_id is None:
+        logger.error(
+            "Email type %s could not be dispatched because the application workflow is missing.",
+            email_type,
+        )
+        return "unavailable"
     delivery = database.get_email_delivery(
-        application_id=application_id,
+        workflow_id=workflow_id,
         email_type=email_type,
     )
     if delivery and delivery["status"] == "sent":
@@ -934,7 +1201,7 @@ async def _deliver_email_once(
         provider_reference=provider_reference,
     ):
         delivery = database.get_email_delivery(
-            application_id=application_id,
+            workflow_id=workflow_id,
             email_type=email_type,
         )
         return str(delivery["status"]) if delivery else "pending"
@@ -949,7 +1216,7 @@ async def _deliver_email_once(
             provider_reference = sender_result
     except FrappeEmailDeliveryError as error:
         database.finish_email_delivery(
-            application_id=application_id,
+            workflow_id=workflow_id,
             email_type=email_type,
             provider_reference=error.provider_reference,
             provider_response=error.provider_response,
@@ -960,41 +1227,41 @@ async def _deliver_email_once(
             ),
         )
         logger.warning(
-            "Frappe email type %s for application %s failed: %s",
+            "Frappe email type %s for workflow %s failed: %s",
             email_type,
-            application_id,
+            workflow_id,
             str(error),
         )
         return "failed"
     except (FrappeAIUnavailable, FrappeConfigurationError):
         database.finish_email_delivery(
-            application_id=application_id,
+            workflow_id=workflow_id,
             email_type=email_type,
             error_code="provider_unconfirmed",
         )
         logger.warning(
-            "Frappe did not confirm delivery of email type %s for application %s.",
+            "Frappe did not confirm delivery of email type %s for workflow %s.",
             email_type,
-            application_id,
+            workflow_id,
         )
         return "failed"
     except Exception as error:
         database.finish_email_delivery(
-            application_id=application_id,
+            workflow_id=workflow_id,
             email_type=email_type,
             error_code="provider_unconfirmed",
         )
         logger.error(
-            "Email dispatch failed for application %s; email_type=%s; "
+            "Email dispatch failed for workflow %s; email_type=%s; "
             "error_type=%s",
-            application_id,
+            workflow_id,
             email_type,
             type(error).__name__,
         )
         return "failed"
 
     database.finish_email_delivery(
-        application_id=application_id,
+        workflow_id=workflow_id,
         email_type=email_type,
         provider_reference=provider_reference,
         provider_status="accepted",
@@ -1006,13 +1273,14 @@ async def _deliver_email_once(
 async def send_application_confirmation_once(
     *,
     applicant_id: str,
+    job_id: str,
     email: str,
     candidate_name: str,
     job_title: str,
 ) -> str:
     workflow_id: str | None = None
     try:
-        workflow_id = database.get_workflow_id_for_application(applicant_id)
+        workflow_id = database.get_workflow_id_for_application(applicant_id, job_id)
     except database.DatabaseUnavailable:
         logger.warning(
             "Application confirmation email cannot be tracked without workflow storage."
@@ -1180,7 +1448,7 @@ async def retry_aptitude_invitation(workflow_id: UUID) -> str:
 
     application_id = str(workflow["application_id"])
     delivery = database.get_email_delivery(
-        application_id=application_id,
+        workflow_id=str(workflow["id"]),
         email_type="aptitude_invitation",
     )
     reference = delivery.get("provider_reference") if delivery else None
@@ -1263,7 +1531,7 @@ async def retry_aptitude_invitation(workflow_id: UUID) -> str:
         resume_score=int(workflow["resume_score"]),
     )
     latest = database.get_email_delivery(
-        application_id=application_id,
+        workflow_id=str(workflow["id"]),
         email_type="aptitude_invitation",
     )
     return str(latest["status"]) if latest else "pending"
@@ -1284,7 +1552,7 @@ async def retry_resume_email(
         else "resume_rejection"
     )
     delivery = database.get_email_delivery(
-        application_id=str(workflow["application_id"]),
+        workflow_id=str(workflow["id"]),
         email_type=database_email_type,
     )
     if (
@@ -1467,7 +1735,7 @@ async def _ensure_interview_invitation(
         )
 
     delivery = database.get_email_delivery(
-        application_id=str(session["application_id"]),
+        workflow_id=workflow_id,
         email_type="interview_invitation",
     )
     if delivery:
@@ -1676,6 +1944,65 @@ async def process_expired_aptitude_exams() -> None:
         await asyncio.sleep(APTITUDE_SWEEP_INTERVAL_SECONDS)
 
 
+def _redact_screening_diagnostic(value: str) -> str:
+    value = re.sub(
+        r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}",
+        "[redacted email]",
+        value,
+    )
+    value = re.sub(
+        r"(?<!\w)\+?\d[\d\s().-]{6,}\d(?!\w)",
+        "[redacted phone]",
+        value,
+    )
+    value = re.sub(
+        r"(?i)\b(?:token|bearer|password|api[_-]?key)\s*[:= ]\s*[^\s,;]+",
+        "[redacted credential]",
+        value,
+    )
+    value = re.sub(
+        r"(?i)(https?://)[^/\s:@]+:[^/\s@]+@",
+        r"\1[redacted]@",
+        value,
+    )
+    return value[-5000:]
+
+
+def _safe_screening_error_detail(error: BaseException) -> str:
+    return _redact_screening_diagnostic(str(error))[:500] or type(error).__name__
+
+
+def _safe_screening_traceback(error: BaseException) -> str:
+    return _redact_screening_diagnostic(
+        "".join(traceback.format_exception(type(error), error, error.__traceback__))
+    )
+
+
+async def _sync_primary_frappe_application_status(
+    *,
+    material: Any,
+    job_id: str,
+    application_status: str,
+) -> None:
+    if material.frappe_job_id != job_id:
+        logger.info(
+            "Skipped Frappe candidate-level status update for secondary workflow %s.",
+            job_id,
+        )
+        return
+    try:
+        await update_candidate_application_status(
+            applicant_id=material.applicant_id,
+            job_id=job_id,
+            application_status=application_status,
+        )
+    except (FrappeApplicationsUnavailable, FrappeConfigurationError):
+        logger.warning(
+            "Could not synchronize candidate status to Frappe for primary job %s.",
+            job_id,
+        )
+
+
 async def _screen_workflow(workflow: dict[str, Any]) -> None:
     workflow_id = str(workflow["id"])
     criteria = database.get_job_criteria(str(workflow["job_id"]))
@@ -1695,11 +2022,6 @@ async def _screen_workflow(workflow: dict[str, Any]) -> None:
                 str(error),
                 error_code="job_criteria_derivation_failed",
             )
-            await update_candidate_application_status(
-                applicant_id=str(workflow["application_id"]),
-                job_id=str(workflow["job_id"]),
-                application_status="HR Review",
-            )
             return
     if isinstance(criteria, dict):
         criteria = _normalize_job_criteria(criteria)
@@ -1709,86 +2031,28 @@ async def _screen_workflow(workflow: dict[str, Any]) -> None:
             "Valid job screening and assessment criteria are not configured.",
             error_code="job_criteria_not_configured",
         )
-        await update_candidate_application_status(
-            applicant_id=str(workflow["application_id"]),
-            job_id=str(workflow["job_id"]),
-            application_status="HR Review",
-        )
         return
 
     try:
         material = await get_application_material(
             str(workflow["application_id"]),
             str(workflow["job_id"]),
+            resume_file_url=(
+                str(workflow["resume_file_url"])
+                if workflow.get("resume_file_url")
+                else None
+            ),
         )
-    except FrappeApplicationJobMismatch as error:
-        try:
-            actual_job = await get_public_job(error.actual_job_id)
-        except FrappeJobsUnavailable:
-            database.mark_needs_hr_review(
-                workflow_id,
-                "The linked Frappe job opening could not be verified.",
-                error_code="job_link_reconciliation_failed",
-            )
-            return
-        if actual_job is None:
-            database.mark_needs_hr_review(
-                workflow_id,
-                "The linked Frappe job opening was not found.",
-                error_code="job_link_reconciliation_failed",
-            )
-            return
-        if not database.reconcile_workflow_job(
-            workflow_id=workflow_id,
-            actual_job_id=error.actual_job_id,
-            job_snapshot=actual_job.model_dump(mode="json"),
-        ):
-            database.mark_needs_hr_review(
-                workflow_id,
-                "The workflow job link could not be safely reconciled.",
-                error_code="job_link_reconciliation_failed",
-            )
-            return
-        logger.info(
-            "Reconciled workflow %s to Frappe job opening %s",
+    except FrappeApplicationJobMismatch:
+        database.mark_needs_hr_review(
             workflow_id,
-            error.actual_job_id,
+            "The applicant's Frappe job link does not match this workflow; "
+            "the existing application mapping was left unchanged.",
+            error_code="application_job_link_mismatch",
         )
-        workflow["job_id"] = error.actual_job_id
-        workflow["job_snapshot"] = actual_job.model_dump(mode="json")
-        criteria = database.get_job_criteria(error.actual_job_id)
-        if criteria is None:
-            try:
-                criteria = await _derive_default_job_criteria(
-                    workflow["job_snapshot"]
-                )
-                criteria = database.save_job_criteria(
-                    job_id=error.actual_job_id,
-                    criteria=criteria,
-                    updated_by="system",
-                )
-            except AIRecruitmentUnavailable as reconciliation_error:
-                database.mark_needs_hr_review(
-                    workflow_id,
-                    str(reconciliation_error),
-                    error_code="job_criteria_derivation_failed",
-                )
-                return
-        if isinstance(criteria, dict):
-            criteria = _normalize_job_criteria(criteria)
-        if not _has_valid_job_criteria(criteria):
-            database.mark_needs_hr_review(
-                workflow_id,
-                "Valid job screening and assessment criteria are not configured.",
-                error_code="job_criteria_not_configured",
-            )
-            return
-        material = await get_application_material(
-            str(workflow["application_id"]),
-            error.actual_job_id,
-        )
-    await update_candidate_application_status(
-        applicant_id=material.applicant_id,
+        return
+    await _sync_primary_frappe_application_status(
+        material=material,
         job_id=str(workflow["job_id"]),
         application_status="Resume Screening",
     )
@@ -1808,8 +2072,8 @@ async def _screen_workflow(workflow: dict[str, Any]) -> None:
             str(error),
             error_code="resume_parse_failed",
         )
-        await update_candidate_application_status(
-            applicant_id=material.applicant_id,
+        await _sync_primary_frappe_application_status(
+            material=material,
             job_id=str(workflow["job_id"]),
             application_status="HR Review",
         )
@@ -1819,18 +2083,31 @@ async def _screen_workflow(workflow: dict[str, Any]) -> None:
         candidate_name=material.applicant_name,
         candidate_email=material.email,
     )
-    payload = await _ollama_json(
-        _build_screening_prompt(
+    try:
+        payload = await _ollama_json(
+            _build_screening_prompt(
+                resume_text=resume_text,
+                job_snapshot=workflow["job_snapshot"],
+                criteria=criteria,
+            )
+        )
+        screening = _verified_screening(
+            payload,
             resume_text=resume_text,
-            job_snapshot=workflow["job_snapshot"],
             criteria=criteria,
         )
-    )
-    screening = _verified_screening(
-        payload,
-        resume_text=resume_text,
-        criteria=criteria,
-    )
+    except IncompleteResumeScreening as error:
+        database.mark_needs_hr_review(
+            workflow_id,
+            str(error),
+            error_code="screening_evidence_incomplete",
+        )
+        await update_candidate_application_status(
+            applicant_id=material.applicant_id,
+            job_id=str(workflow["job_id"]),
+            application_status="HR Review",
+        )
+        return
     screening["screening_evidence"]["candidate_profile"] = {
         "full_name": material.applicant_name,
         "email": material.email,
@@ -1848,8 +2125,8 @@ async def _screen_workflow(workflow: dict[str, Any]) -> None:
             screening["screening_status"]
         ),
     )
-    await update_candidate_application_status(
-        applicant_id=material.applicant_id,
+    await _sync_primary_frappe_application_status(
+        material=material,
         job_id=str(workflow["job_id"]),
         application_status=(
             "Shortlisted for Aptitude"
@@ -1890,6 +2167,42 @@ async def _screen_workflow(workflow: dict[str, Any]) -> None:
 
 
 async def process_pending_workflows() -> None:
+    async def record_failure(
+        workflow: dict[str, Any],
+        error_code: str,
+        error: BaseException,
+    ) -> None:
+        screening_incomplete = database.set_workflow_failed(
+            str(workflow["id"]),
+            error_code,
+            _safe_screening_error_detail(error),
+        )
+        if not screening_incomplete:
+            return
+
+        applicant_id = workflow.get("application_id")
+        job_id = workflow.get("job_id")
+        if not isinstance(applicant_id, str) or not isinstance(job_id, str):
+            logger.error(
+                "Could not sync failed screening to Frappe for workflow %s; "
+                "application identifiers are unavailable.",
+                workflow["id"],
+            )
+            return
+        try:
+            applicant = await get_applicant_summary(applicant_id)
+            if applicant.get("job_id") == job_id:
+                await update_candidate_application_status(
+                    applicant_id=applicant_id,
+                    job_id=job_id,
+                    application_status="HR Review",
+                )
+        except (FrappeAIUnavailable, FrappeApplicationsUnavailable, FrappeConfigurationError):
+            logger.warning(
+                "Could not sync failed screening status to Frappe for workflow %s.",
+                workflow["id"],
+            )
+
     while True:
         try:
             database.reconcile_stale_email_deliveries()
@@ -1905,45 +2218,71 @@ async def process_pending_workflows() -> None:
                     FrappeAIUnavailable,
                     FrappeApplicationsUnavailable,
                     InvalidResume,
-                ):
-                    logger.exception(
-                        "AI recruitment workflow failed for workflow %s",
+                ) as error:
+                    logger.error(
+                        "AI recruitment workflow failed; workflow=%s; "
+                        "error_type=%s; detail=%s; traceback=%s",
                         workflow["id"],
+                        type(error).__name__,
+                        _safe_screening_error_detail(error),
+                        _safe_screening_traceback(error),
                     )
-                    database.set_workflow_failed(
-                        str(workflow["id"]),
+                    await record_failure(
+                        workflow,
                         "screening_or_invitation_failed",
+                        error,
                     )
-                except asyncio.TimeoutError:
-                    logger.exception(
-                        "AI recruitment workflow timed out for workflow %s",
+                except asyncio.TimeoutError as error:
+                    logger.error(
+                        "AI recruitment workflow timed out; workflow=%s; "
+                        "traceback=%s",
                         workflow["id"],
+                        _safe_screening_traceback(error),
                     )
-                    database.set_workflow_failed(
-                        str(workflow["id"]),
+                    await record_failure(
+                        workflow,
                         "screening_or_invitation_timeout",
+                        error,
                     )
-                except FrappeConfigurationError:
-                    logger.exception("Frappe AI integration is not configured.")
-                    database.set_workflow_failed(
-                        str(workflow["id"]),
-                        "frappe_integration_unavailable",
-                    )
-                except (database.DatabaseUnavailable, psycopg.Error):
-                    logger.exception(
-                        "Database failure while processing workflow %s",
+                except FrappeConfigurationError as error:
+                    logger.error(
+                        "Frappe AI integration is not configured; "
+                        "workflow=%s; detail=%s; traceback=%s",
                         workflow["id"],
+                        _safe_screening_error_detail(error),
+                        _safe_screening_traceback(error),
+                    )
+                    await record_failure(
+                        workflow,
+                        "frappe_integration_unavailable",
+                        error,
+                    )
+                except (database.DatabaseUnavailable, psycopg.Error) as error:
+                    logger.error(
+                        "Database failure while processing workflow %s; "
+                        "detail=%s; traceback=%s",
+                        workflow["id"],
+                        _safe_screening_error_detail(error),
+                        _safe_screening_traceback(error),
+                    )
+                    await record_failure(
+                        workflow,
+                        "screening_database_failure",
+                        error,
                     )
                 except Exception as error:
                     logger.error(
-                        "Unexpected AI recruitment workflow failure for %s; "
-                        "error_type=%s",
+                        "Unexpected AI recruitment workflow failure; workflow=%s; "
+                        "error_type=%s; detail=%s; traceback=%s",
                         workflow["id"],
                         type(error).__name__,
+                        _safe_screening_error_detail(error),
+                        _safe_screening_traceback(error),
                     )
-                    database.set_workflow_failed(
-                        str(workflow["id"]),
+                    await record_failure(
+                        workflow,
                         "unexpected_screening_error",
+                        error,
                     )
                 continue
         except (database.DatabaseUnavailable, psycopg.Error):

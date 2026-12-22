@@ -445,6 +445,25 @@ async def read_recommendation_detail(
         ) from error
 
 
+def _email_status(
+    workflow: dict[str, object],
+    status_field: str,
+    provider_status_field: str,
+) -> str | None:
+    value = workflow.get(status_field)
+    if not isinstance(value, str):
+        return None
+    if value == "sent":
+        return (
+            "delivered"
+            if workflow.get(provider_status_field) == "delivered"
+            else "accepted_by_provider"
+        )
+    if value == "sending":
+        return "pending"
+    return value
+
+
 def _pipeline_candidate(
     workflow: dict[str, object],
     applicant: dict[str, str],
@@ -464,33 +483,85 @@ def _pipeline_candidate(
         final_evaluation = {}
     screening_eligible = resume_analysis.get("eligible_for_assessment")
     persisted_screening_status = workflow.get("screening_status")
-    resume_score = workflow.get("resume_score")
-    if persisted_screening_status == "shortlisted" or screening_eligible is True:
+    raw_resume_score = workflow.get("resume_score")
+    resume_score = (
+        raw_resume_score
+        if type(raw_resume_score) is int and 0 <= raw_resume_score <= 100
+        else None
+    )
+    screening_criteria = resume_analysis.get("criteria")
+    threshold = (
+        screening_criteria.get("resume_score_threshold")
+        if isinstance(screening_criteria, dict)
+        else None
+    )
+    has_valid_threshold = type(threshold) is int and 0 <= threshold <= 100
+    score_meets_threshold = (
+        resume_score is not None
+        and has_valid_threshold
+        and resume_score >= threshold
+    )
+    score_is_below_threshold = (
+        resume_score is not None
+        and has_valid_threshold
+        and resume_score < threshold
+    )
+    if (
+        persisted_screening_status == "shortlisted"
+        and score_meets_threshold
+        and screening_eligible is True
+    ):
         screening_status = "passed"
         screening_recommendation = "Eligible for assessment"
-    elif persisted_screening_status == "rejected":
+    elif (
+        persisted_screening_status == "rejected"
+        and score_is_below_threshold
+        and screening_eligible is not True
+    ):
         screening_status = "rejected"
         screening_recommendation = "Rejected at resume screening"
-    elif persisted_screening_status == "needs_hr_review":
+    elif persisted_screening_status in {"needs_hr_review", "failed"}:
+        screening_status = "needs_hr_review"
+        screening_recommendation = "HR review required"
+    elif persisted_screening_status in {"shortlisted", "rejected"}:
         screening_status = "needs_hr_review"
         screening_recommendation = "HR review required"
     elif resume_score is None:
         workflow_status = workflow.get("status")
         screening_status = (
             "needs_hr_review"
-            if workflow_status == "needs_hr_review"
-            else "failed"
-            if workflow_status == "failed"
+            if workflow_status in {"needs_hr_review", "failed"}
             else "pending"
         )
         screening_recommendation = (
             "HR review required"
-            if screening_status in {"needs_hr_review", "failed"}
+            if screening_status == "needs_hr_review"
             else None
         )
+    elif (
+        persisted_screening_status is None
+        and has_valid_threshold
+        and screening_eligible is True
+        and score_meets_threshold
+    ):
+        screening_status = "passed"
+        screening_recommendation = "Eligible for assessment"
+    elif (
+        persisted_screening_status is None
+        and has_valid_threshold
+        and screening_eligible is False
+        and score_is_below_threshold
+    ):
+        screening_status = "rejected"
+        screening_recommendation = "Rejected at resume screening"
     else:
         screening_status = "needs_hr_review"
         screening_recommendation = "HR review required"
+    workflow_status = str(workflow["status"])
+    if screening_status == "rejected":
+        workflow_status = "completed"
+    elif screening_status == "needs_hr_review" and workflow_status == "failed":
+        workflow_status = "needs_hr_review"
     raw_screening_reasons = workflow.get("screening_reasons")
     screening_reasons = (
         [reason for reason in raw_screening_reasons if isinstance(reason, str)]
@@ -517,6 +588,7 @@ def _pipeline_candidate(
                 continue
             email_type = str(item.get("email_type") or "")
             if email_type not in {
+                "application_confirmation",
                 "aptitude_invitation",
                 "resume_rejection",
                 "final_status_accepted",
@@ -556,6 +628,9 @@ def _pipeline_candidate(
                     ),
                     "subject": (
                         str(item.get("subject") or (
+                            f"Application received: {job_snapshot.get('title', 'the role')}"
+                            if email_type == "application_confirmation"
+                            else
                             "Congratulations! You Are Shortlisted for the First Aptitude Round."
                             if email_type == "aptitude_invitation"
                             else f"Application status update: {job_snapshot.get('title', 'the role')}"
@@ -622,17 +697,19 @@ def _pipeline_candidate(
         ),
         candidate_details_error=applicant.get("candidate_details_error") or None,
         phone=applicant.get("phone") or None,
-        application_date=applicant.get("application_date") or None,
-        resume_available=bool(applicant.get("resume_attachment")),
+        application_date=(
+            workflow.get("created_at").isoformat()
+            if isinstance(workflow.get("created_at"), datetime)
+            else applicant.get("application_date") or None
+        ),
+        resume_available=bool(
+            workflow.get("resume_file_url") or applicant.get("resume_attachment")
+        ),
         job_id=str(workflow["job_id"]),
         job_title=str(job_snapshot.get("title", "Job title unavailable")),
-        status=str(workflow["status"]),
+        status=workflow_status,
         recruitment_stage=recruitment_stage,
-        resume_score=(
-            int(workflow["resume_score"])
-            if workflow.get("resume_score") is not None
-            else None
-        ),
+        resume_score=resume_score,
         total_score=(
             float(workflow["total_score"])
             if workflow.get("total_score") is not None
@@ -645,34 +722,57 @@ def _pipeline_candidate(
             else None
         ),
         eligible_for_assessment=(
-            screening_eligible if isinstance(screening_eligible, bool) else None
+            True
+            if screening_status == "passed"
+            else False
+            if screening_status in {"rejected", "needs_hr_review"}
+            else None
         ),
         screening_recommendation=screening_recommendation,
         screening_reasons=screening_reasons,
         screening_error=(
-            str(workflow["workflow_error_code"])
+            str(
+                workflow.get("workflow_error_detail")
+                or workflow["workflow_error_code"]
+            )
             if (
                 workflow.get("workflow_error_code") is not None
-                and screening_eligible is not True
+                and screening_status != "passed"
             )
             else None
         ),
         matched_skills=matched_skills if isinstance(matched_skills, list) else [],
         missing_skills=weaknesses,
         assessment_invitation_status=(
-            str(workflow["assessment_invitation_status"])
-            if workflow.get("assessment_invitation_status") is not None
-            else None
+            _email_status(
+                workflow,
+                "assessment_invitation_status",
+                "assessment_invitation_provider_status",
+            )
         ),
         assessment_invitation_error=(
             str(workflow["assessment_invitation_error"])
             if workflow.get("assessment_invitation_error") is not None
             else None
         ),
-        resume_email_status=(
-            str(workflow["resume_email_status"])
-            if workflow.get("resume_email_status") is not None
+        application_confirmation_status=(
+            _email_status(
+                workflow,
+                "application_confirmation_status",
+                "application_confirmation_provider_status",
+            )
+        ),
+        application_confirmation_error=(
+            str(workflow["application_confirmation_error"])
+            if workflow.get("application_confirmation_error") is not None
             else None
+        ),
+        resume_email_status=(
+            _email_status(
+                workflow,
+                "resume_email_status",
+                "resume_email_provider_status",
+            )
         ),
         resume_email_error=(
             str(workflow["resume_email_error"])

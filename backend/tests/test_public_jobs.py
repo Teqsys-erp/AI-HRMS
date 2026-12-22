@@ -190,6 +190,7 @@ class FakeFrappeApplicationClient:
         *,
         duplicate_email_job: bool = False,
         duplicate_phone_job: bool = False,
+        existing_candidate_other_job: bool = False,
         upload_failure_once: bool = False,
         upload_disconnect_once: bool = False,
         create_disconnect_once: bool = False,
@@ -197,6 +198,7 @@ class FakeFrappeApplicationClient:
     ) -> None:
         self.duplicate_email_job = duplicate_email_job
         self.duplicate_phone_job = duplicate_phone_job
+        self.existing_candidate_other_job = existing_candidate_other_job
         self.upload_failure_once = upload_failure_once
         self.upload_disconnect_once = upload_disconnect_once
         self.create_disconnect_once = create_disconnect_once
@@ -204,6 +206,8 @@ class FakeFrappeApplicationClient:
         self.created_record: dict[str, object] | None = None
         self.upload_data: dict[str, str] | None = None
         self.resume_attached = False
+        self.upload_filename: str | None = None
+        self.upload_docname: str | None = None
         self.get_count = 0
         self.get_params: list[dict[str, str]] = []
 
@@ -231,69 +235,82 @@ class FakeFrappeApplicationClient:
                 {
                     "data": {
                         "name": "FILE-TEST",
+                        "file_name": self.upload_filename or "resume.pdf",
                         "file_url": "/private/files/resume.pdf",
                         "is_private": 1,
                         "attached_to_doctype": "Job Applicant",
-                        "attached_to_name": "APP-TEST",
+                        "attached_to_name": self.upload_docname or "APP-TEST",
                     }
                 },
             )
         if path == "/api/resource/File":
-            payload = (
-                {"data": [{"name": "FILE-TEST", "file_url": "/private/files/resume.pdf"}]}
-                if self.resume_attached
-                else {"data": []}
+            filters = json.loads(params["filters"])
+            requested_filename = next(
+                (value for field, _, value in filters if field == "file_name"),
+                None,
             )
+            if self.resume_attached and (
+                requested_filename is None
+                or requested_filename == self.upload_filename
+            ):
+                payload = {
+                    "data": [
+                        {
+                            "name": "FILE-TEST",
+                            "file_name": self.upload_filename or "resume.pdf",
+                            "file_url": "/private/files/resume.pdf",
+                            "is_private": 1,
+                            "attached_to_doctype": "Job Applicant",
+                            "attached_to_name": self.upload_docname or "APP-TEST",
+                        }
+                    ]
+                }
+            else:
+                payload = {"data": []}
             return self._response("GET", path, payload)
 
         filters = json.loads(params["filters"])
-        existing = self.duplicate_email_job or (
-            self.created_record is not None
-            and all(
-                self.created_record.get(field) == value
-                for field, _, value in filters
-            )
-        )
-        if self.duplicate_phone_job and filters[0][0] == "phone_number":
-            payload = {
-                "data": [
-                    {
-                        "name": "APP-PHONE",
-                        "email_id": "other@example.test",
-                        "job_title": "JOB-TEST",
-                        "resume_attachment": "/private/files/other.pdf",
-                    }
-                ]
-            }
-            return self._response("GET", path, payload)
         if self.duplicate_email_job:
-            payload: dict[str, object] = {
-                "data": [
-                    {
-                        "name": "APP-EXISTING",
-                        "email_id": "avery@example.com",
-                        "job_title": "JOB-TEST",
-                        "resume_attachment": "/private/files/existing.pdf",
-                    }
-                ]
+            candidate = {
+                "name": "APP-EXISTING",
+                "email_id": "avery@example.com",
+                "phone_number": "5555550100",
+                "job_title": "JOB-TEST",
+                "resume_attachment": "/private/files/existing.pdf",
             }
-        elif existing:
-            payload = {
-                "data": [
-                    {
-                        "name": "APP-TEST",
-                        "email_id": self.created_record.get("email_id"),
-                        "job_title": self.created_record.get("job_title"),
-                        "resume_attachment": (
-                            "/private/files/resume.pdf"
-                            if self.resume_attached
-                            else None
-                        ),
-                    }
-                ]
+        elif self.duplicate_phone_job:
+            candidate = {
+                "name": "APP-PHONE",
+                "email_id": "other@example.test",
+                "phone_number": "5555550100",
+                "job_title": "JOB-TEST",
+                "resume_attachment": "/private/files/other.pdf",
+            }
+        elif self.existing_candidate_other_job:
+            candidate = {
+                "name": "APP-OTHER-JOB",
+                "email_id": "avery@example.com",
+                "phone_number": "5555550100",
+                "job_title": "JOB-OTHER",
+                "resume_attachment": "/private/files/existing.pdf",
+            }
+        elif self.created_record is not None:
+            candidate = {
+                "name": "APP-TEST",
+                "email_id": self.created_record.get("email_id"),
+                "phone_number": self.created_record.get("phone_number"),
+                "job_title": self.created_record.get("job_title"),
+                "resume_attachment": (
+                    "/private/files/resume.pdf" if self.resume_attached else None
+                ),
             }
         else:
-            payload = {"data": []}
+            candidate = None
+
+        matches = candidate is not None and all(
+            candidate.get(field) == value for field, _, value in filters
+        )
+        payload = {"data": [candidate] if matches else []}
         return self._response("GET", path, payload)
 
     async def post(
@@ -330,6 +347,8 @@ class FakeFrappeApplicationClient:
             return self._response("POST", path, {"data": {"name": "APP-TEST"}})
 
         self.upload_data = data
+        self.upload_filename = files["file"][0] if files else None
+        self.upload_docname = data.get("docname") if data else None
         if self.upload_disconnect_once:
             self.upload_disconnect_once = False
             raise httpx.ReadError(
@@ -582,6 +601,51 @@ class PublicApplicationServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(existing.created)
         self.assertEqual(existing.applicant_id, "APP-EXISTING")
         self.assertIsNone(client.created_record)
+        self.assertEqual(
+            [json.loads(params["filters"]) for params in client.get_params],
+            [
+                [["email_id", "=", "avery@example.com"]],
+                [["phone_number", "=", "5555550100"]],
+            ],
+        )
+
+    async def test_application_blocks_existing_candidate_linked_to_another_job(self) -> None:
+        client = FakeFrappeApplicationClient(existing_candidate_other_job=True)
+        application = self._application(cover_letter="")
+
+        with (
+            patch(
+                "app.services.frappe_applications.get_settings",
+                return_value=self._settings_stub(),
+            ),
+            patch(
+                "app.services.frappe_applications.httpx.AsyncClient",
+                return_value=client,
+            ),
+        ):
+            with self.assertRaisesRegex(
+                DuplicateApplication,
+                "cannot link it to another job opening",
+            ):
+                await submit_public_application(
+                    job_id="JOB-TEST",
+                    application=application,
+                    filename="resume.pdf",
+                    mime_type="application/pdf",
+                    resume_content=b"%PDF-1.7\n",
+                )
+
+        self.assertIsNone(client.created_record)
+        self.assertEqual(len(client.get_params), 2)
+        self.assertTrue(
+            all(
+                "job_title" not in {
+                    field
+                    for field, _, _ in json.loads(params["filters"])
+                }
+                for params in client.get_params
+            )
+        )
 
     async def test_application_rejects_duplicate_phone_and_job(self) -> None:
         client = FakeFrappeApplicationClient(duplicate_phone_job=True)
@@ -694,7 +758,7 @@ class PublicApplicationServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(retried.created)
         self.assertEqual(retried.applicant_id, "APP-TEST")
         self.assertTrue(client.resume_attached)
-        self.assertEqual(client.get_count, 5)
+        self.assertEqual(client.get_count, 6)
 
     async def test_broken_pipe_during_upload_leaves_created_record_for_retry(self) -> None:
         client = FakeFrappeApplicationClient(upload_disconnect_once=True)
@@ -736,7 +800,7 @@ class PublicApplicationServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(retried.created)
         self.assertEqual(retried.applicant_id, "APP-TEST")
         self.assertTrue(client.resume_attached)
-        self.assertEqual(client.get_count, 5)
+        self.assertEqual(client.get_count, 6)
 
     async def test_lost_create_response_can_follow_record_creation(self) -> None:
         client = FakeFrappeApplicationClient(create_disconnect_once=True)
@@ -778,7 +842,7 @@ class PublicApplicationServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(retried.created)
         self.assertEqual(retried.applicant_id, "APP-TEST")
         self.assertTrue(client.resume_attached)
-        self.assertEqual(client.get_count, 5)
+        self.assertEqual(client.get_count, 6)
 
     async def test_optional_candidate_fields_are_saved_to_frappe(self) -> None:
         client = FakeFrappeApplicationClient()
@@ -1030,6 +1094,10 @@ class PublicApplicationRouteTests(unittest.TestCase):
             )
 
         self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], "Application already exists")
+        self.assertEqual(response.json()["application_status"], "existing")
+        self.assertIn("already exists", response.json()["ai_workflow_message"])
+        self.assertIn("No duplicate candidate record", response.json()["ai_workflow_message"])
         self.assertEqual(response.json()["applicant_id"], "APP-EXISTING")
         self.assertEqual(response.json()["ai_workflow_status"], "queued")
         queue_workflow.assert_called_once_with(
@@ -1038,6 +1106,46 @@ class PublicApplicationRouteTests(unittest.TestCase):
             job_snapshot=job.model_dump(mode="json"),
         )
         confirmation.assert_awaited_once()
+
+    def test_cross_job_duplicate_returns_conflict_without_workflow_or_email(self) -> None:
+        job = PublicJobDetails(
+            id="JOB-TEST",
+            title="Test opening",
+            company="Test organization",
+        )
+        duplicate_message = (
+            "Your candidate profile already exists, but this HR system cannot link it "
+            "to another job opening. No new application was created; please contact "
+            "the recruitment team."
+        )
+        with (
+            patch(
+                "app.routes.public_jobs.get_public_job",
+                new=AsyncMock(return_value=job),
+            ),
+            patch(
+                "app.routes.public_jobs.submit_public_application",
+                new=AsyncMock(side_effect=DuplicateApplication(duplicate_message)),
+            ),
+            patch(
+                "app.routes.public_jobs.database.queue_workflow"
+            ) as queue_workflow,
+            patch(
+                "app.routes.public_jobs.send_application_confirmation_once",
+                new_callable=AsyncMock,
+            ) as confirmation,
+        ):
+            response = self.client.post(
+                "/api/public/jobs/JOB-TEST/applications",
+                data=self.valid_fields(),
+                files={"resume": ("candidate.pdf", b"%PDF-1.7", "application/pdf")},
+                headers={"Idempotency-Key": str(uuid.uuid4())},
+            )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["detail"], duplicate_message)
+        queue_workflow.assert_not_called()
+        confirmation.assert_not_awaited()
 
     def test_hr_manual_application_queues_same_existing_pipeline(self) -> None:
         job_snapshot = {
@@ -1086,6 +1194,49 @@ class PublicApplicationRouteTests(unittest.TestCase):
             job_id="JOB-TEST",
             job_snapshot=job_snapshot,
         )
+
+    def test_hr_manual_application_blocks_existing_candidate_for_another_job(self) -> None:
+        job_snapshot = {
+            "name": "JOB-TEST",
+            "title": "Test opening",
+            "description": "Test description",
+        }
+        duplicate_message = (
+            "Your candidate profile already exists, but this HR system cannot link it "
+            "to another job opening. No new application was created; please contact "
+            "the recruitment team."
+        )
+        with (
+            patch(
+                "app.routes.public_jobs.require_hr_user",
+                new=AsyncMock(return_value="hr@example.com"),
+            ),
+            patch(
+                "app.routes.public_jobs.get_hr_job_snapshot",
+                new=AsyncMock(return_value=job_snapshot),
+            ),
+            patch(
+                "app.routes.public_jobs.submit_public_application",
+                new=AsyncMock(side_effect=DuplicateApplication(duplicate_message)),
+            ),
+            patch(
+                "app.routes.public_jobs.database.queue_workflow"
+            ) as queue_workflow,
+        ):
+            response = self.client.post(
+                "/api/hr/recruitment/job-openings/JOB-TEST/applications",
+                data={
+                    **self.valid_fields(),
+                    "education": "Graduate",
+                    "skills": "Python, SQL",
+                },
+                files={"resume": ("candidate.pdf", b"%PDF-1.7", "application/pdf")},
+                headers={"Idempotency-Key": str(uuid.uuid4())},
+            )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["detail"], duplicate_message)
+        queue_workflow.assert_not_called()
 
     def test_complete_local_application_flow_uses_private_frappe_upload(self) -> None:
         job = PublicJobDetails(

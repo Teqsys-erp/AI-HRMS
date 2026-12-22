@@ -267,7 +267,7 @@ function CandidateProfilePage() {
         : report?.screening_status === 'needs_hr_review'
           ? 'Needs HR Review'
           : report?.screening_status === 'failed'
-            ? 'Failed'
+              ? 'Needs HR Review'
             : 'Pending Screening'
 
   const retryEmail = async (
@@ -390,7 +390,10 @@ function CandidateProfilePage() {
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <ProfileField label="Applied Job" value={`${job.job_title} (${job.name})`} />
           <ProfileField label="Application Date" value={formatDate(application.custom_application_date ?? application.creation)} />
-          <ProfileField label="Application Status" value={applicationStatus(application)} />
+          <ProfileField
+            label="Application Status"
+            value={report?.recruitment_stage ?? applicationStatus(application)}
+          />
           <ProfileField
             label="Total Score"
             value={

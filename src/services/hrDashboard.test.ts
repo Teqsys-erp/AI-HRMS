@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  fetchHRDashboardData,
   fetchHRApplications,
   fetchHRApplicationsForJob,
   updateHRApplicationStatus,
@@ -116,5 +117,89 @@ describe('fetchHRApplications', () => {
         body: JSON.stringify({ custom_application_status: 'Shortlisted' }),
       }),
     )
+  })
+})
+
+describe('fetchHRDashboardData', () => {
+  it('uses only the linked backend screening score and carries its explanation', async () => {
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const path = String(input)
+      if (path.includes('/job-openings')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              data: [{ name: 'JOB-TEST', job_title: 'Engineer', status: 'Open' }],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        )
+      }
+      if (path.includes('/job-applicants')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              data: [
+                {
+                  name: 'APP-TEST',
+                  job_id: 'JOB-TEST',
+                  job_title: 'Engineer',
+                  ai_match_score: 99,
+                },
+                {
+                  name: 'APP-NO-WORKFLOW',
+                  job_id: 'JOB-TEST',
+                  job_title: 'Engineer',
+                  ai_match_score: 88,
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        )
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify([
+            {
+              workflow_id: 'WORKFLOW-TEST',
+              applicant_id: 'APP-TEST',
+              candidate_name: 'Candidate',
+              email: 'candidate@example.test',
+              resume_available: true,
+              job_id: 'JOB-TEST',
+              job_title: 'Engineer',
+              status: 'processing',
+              resume_score: 78,
+              screening_status: 'needs_hr_review',
+              screening_reasons: ['Required experience could not be verified.'],
+              matched_skills: [{ name: 'Python', evidence: 'Python projects' }],
+              missing_skills: ['PostgreSQL'],
+              resume_analysis: {},
+              evaluation: {},
+              created_at: '2026-12-19T00:00:00+00:00',
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const dashboard = await fetchHRDashboardData()
+    const matched = dashboard.candidates.find(
+      (candidate) => candidate.name === 'APP-TEST',
+    )
+    const unlinked = dashboard.candidates.find(
+      (candidate) => candidate.name === 'APP-NO-WORKFLOW',
+    )
+
+    expect(matched).toMatchObject({
+      ai_match_score: 78,
+      screening_status: 'needs_hr_review',
+      screening_reasons: ['Required experience could not be verified.'],
+      matched_skills: [{ name: 'Python', evidence: 'Python projects' }],
+      missing_skills: ['PostgreSQL'],
+    })
+    expect(unlinked?.ai_match_score).toBeUndefined()
   })
 })

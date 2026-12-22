@@ -41,13 +41,22 @@ class FrappeApplicationsUnavailable(Exception):
 
 
 class DuplicateApplication(Exception):
-    pass
+    def __init__(
+        self,
+        message: str = (
+            "An application for this job already exists. "
+            "Please use the application already on file."
+        ),
+    ) -> None:
+        super().__init__(message)
 
 
 @dataclass(frozen=True)
 class ApplicationSubmissionResult:
     created: bool
     applicant_id: str
+    resume_file_url: str | None = None
+    application_created: bool | None = None
 
 
 @asynccontextmanager
@@ -314,7 +323,7 @@ async def _find_applications(
                 ]
             ),
             "filters": json.dumps(filters),
-            "limit_page_length": "1",
+            "limit_page_length": "2",
         },
     )
     _raise_for_frappe_status(response, sensitive_values=sensitive_values)
@@ -341,6 +350,54 @@ async def _find_attached_files(
     return _records(response.json())
 
 
+async def _find_application_resume(
+    client: httpx.AsyncClient,
+    applicant_name: str,
+    filename: str,
+    sensitive_values: tuple[str, ...],
+) -> str | None:
+    response = await client.get(
+        "/api/resource/File",
+        params={
+            "fields": json.dumps(
+                [
+                    "name",
+                    "file_name",
+                    "file_url",
+                    "is_private",
+                    "attached_to_doctype",
+                    "attached_to_name",
+                ]
+            ),
+            "filters": json.dumps(
+                [
+                    ["attached_to_doctype", "=", "Job Applicant"],
+                    ["attached_to_name", "=", applicant_name],
+                    ["file_name", "=", filename],
+                ]
+            ),
+            "limit_page_length": "1",
+        },
+    )
+    _raise_for_frappe_status(response, sensitive_values=sensitive_values)
+    records = _records(response.json())
+    if not records:
+        return None
+    record = records[0]
+    file_url = record.get("file_url")
+    if (
+        not isinstance(file_url, str)
+        or not file_url.startswith("/private/files/")
+        or record.get("is_private") not in (True, 1, "1")
+        or record.get("attached_to_doctype") != "Job Applicant"
+        or record.get("attached_to_name") != applicant_name
+    ):
+        raise FrappeApplicationsUnavailable(
+            "Frappe returned an invalid private resume attachment."
+        )
+    return file_url
+
+
 async def _attach_resume(
     client: httpx.AsyncClient,
     applicant_name: str,
@@ -348,15 +405,19 @@ async def _attach_resume(
     mime_type: str,
     content: bytes,
     sensitive_values: tuple[str, ...],
-) -> None:
+    *,
+    update_applicant_field: bool,
+) -> str:
+    form_data = {
+        "doctype": "Job Applicant",
+        "docname": applicant_name,
+        "is_private": "1",
+    }
+    if update_applicant_field:
+        form_data["fieldname"] = "resume_attachment"
     response = await client.post(
         "/api/method/upload_file",
-        data={
-            "doctype": "Job Applicant",
-            "docname": applicant_name,
-            "fieldname": "resume_attachment",
-            "is_private": "1",
-        },
+        data=form_data,
         files={"file": (filename, content, mime_type)},
         timeout=httpx.Timeout(connect=20.0, read=1800.0, write=1800.0, pool=20.0),
     )
@@ -423,20 +484,25 @@ async def _attach_resume(
             "Frappe did not confirm a private resume file linked to the applicant."
         )
 
-    update_response = await client.put(
-        f"/api/resource/Job Applicant/{quote(applicant_name, safe='')}",
-        json={"resume_attachment": file_url},
-    )
-    _raise_for_frappe_status(
-        update_response,
-        sensitive_values=sensitive_values,
-    )
-    updated = update_response.json()
-    updated_data = updated.get("data") if isinstance(updated, dict) else None
-    if not isinstance(updated_data, dict) or updated_data.get("resume_attachment") != file_url:
-        raise FrappeApplicationsUnavailable(
-            "Frappe uploaded the resume but did not link it to the applicant record."
+    if update_applicant_field:
+        update_response = await client.put(
+            f"/api/resource/Job Applicant/{quote(applicant_name, safe='')}",
+            json={"resume_attachment": file_url},
         )
+        _raise_for_frappe_status(
+            update_response,
+            sensitive_values=sensitive_values,
+        )
+        updated = update_response.json()
+        updated_data = updated.get("data") if isinstance(updated, dict) else None
+        if (
+            not isinstance(updated_data, dict)
+            or updated_data.get("resume_attachment") != file_url
+        ):
+            raise FrappeApplicationsUnavailable(
+                "Frappe uploaded the resume but did not link it to the applicant record."
+            )
+    return file_url
 
 
 async def submit_public_application(
@@ -463,72 +529,133 @@ async def submit_public_application(
         ),
         filename,
     )
-    identity = hashlib.sha256(
-        f"{job_id}\0{application.email}".encode("utf-8")
-    ).hexdigest()
     headers = {
         "Authorization": f"token {api_key}:{api_secret}",
         "Accept": "application/json",
     }
 
     try:
+        normalized_phone = normalize_indian_phone(application.mobile)
+        identity = hashlib.sha256(
+            f"{application.email.strip().casefold()}\0{normalized_phone}".encode("utf-8")
+        ).hexdigest()
         async with _lock_application(identity):
             async with httpx.AsyncClient(
                 base_url=base_url,
                 headers=headers,
                 timeout=httpx.Timeout(60.0),
             ) as client:
-                duplicates = await _find_applications(
+                email_matches = await _find_applications(
                     client,
-                    [
-                        ["email_id", "=", application.email],
-                        ["job_title", "=", job_id],
-                    ],
+                    [["email_id", "=", application.email]],
                     sensitive_values,
                 )
-                if duplicates:
-                    existing = duplicates[0]
+                phone_matches = await _find_applications(
+                    client,
+                    [["phone_number", "=", normalized_phone]],
+                    sensitive_values,
+                )
+
+                candidate_matches = (*email_matches, *phone_matches)
+                if len(email_matches) > 1 or len(phone_matches) > 1:
+                    raise DuplicateApplication(
+                        "The submitted contact details match multiple candidate "
+                        "profiles. Please contact the recruitment team."
+                    )
+                if any(
+                    not isinstance(record.get("name"), str) or not record.get("name")
+                    for record in candidate_matches
+                ):
+                    raise FrappeApplicationsUnavailable(
+                        "Frappe returned an invalid existing candidate record."
+                    )
+
+                matched_names = {
+                    record["name"] for record in candidate_matches
+                }
+                if len(matched_names) > 1:
+                    raise DuplicateApplication(
+                        "The submitted contact details match different candidate "
+                        "profiles. Please contact the recruitment team."
+                    )
+
+                existing_matches = email_matches or phone_matches
+                if existing_matches:
+                    existing = existing_matches[0]
                     applicant_name = existing.get("name")
                     if not isinstance(applicant_name, str) or not applicant_name:
                         raise FrappeApplicationsUnavailable(
-                            "Frappe returned an invalid existing application record."
+                            "Frappe returned an invalid existing candidate record."
                         )
-                    if not existing.get("resume_attachment"):
-                        attached_files = await _find_attached_files(
+
+                    existing_email = existing.get("email_id")
+                    existing_phone = existing.get("phone_number")
+                    try:
+                        existing_phone = normalize_indian_phone(
+                            existing_phone if isinstance(existing_phone, str) else ""
+                        )
+                    except ValueError:
+                        existing_phone = None
+
+                    if (
+                        not isinstance(existing_email, str)
+                        or existing_email.strip().casefold()
+                        != application.email.strip().casefold()
+                        or existing_phone != normalized_phone
+                    ):
+                        raise DuplicateApplication(
+                            "The submitted contact details conflict with an existing "
+                            "candidate profile. Please contact the recruitment team."
+                        )
+
+                    filename_digest = hashlib.sha256(
+                        f"{applicant_name}\0{job_id}".encode("utf-8")
+                    ).hexdigest()[:16]
+                    application_filename = (
+                        f"application-{filename_digest}-{filename}"
+                    )[:200]
+                    saved_resume = await _find_application_resume(
+                        client,
+                        applicant_name,
+                        application_filename,
+                        sensitive_values,
+                    )
+                    application_exists = (
+                        saved_resume is not None
+                        or existing.get("job_title") == job_id
+                    )
+                    if saved_resume is None and existing.get("job_title") == job_id:
+                        existing_resume = existing.get("resume_attachment")
+                        if (
+                            isinstance(existing_resume, str)
+                            and existing_resume.startswith("/private/files/")
+                        ):
+                            attached_files = await _find_attached_files(
+                                client,
+                                applicant_name,
+                                sensitive_values,
+                            )
+                            if any(
+                                item.get("file_url") == existing_resume
+                                for item in attached_files
+                            ):
+                                saved_resume = existing_resume
+                    if saved_resume is None:
+                        saved_resume = await _attach_resume(
                             client,
                             applicant_name,
-                            sensitive_values,
-                        )
-                        if attached_files:
-                            raise DuplicateApplication
-                        await _attach_resume(
-                            client,
-                            applicant_name,
-                            filename,
+                            application_filename,
                             mime_type,
                             resume_content,
                             sensitive_values,
-                        )
-                        return ApplicationSubmissionResult(
-                            created=False,
-                            applicant_id=applicant_name,
+                            update_applicant_field=False,
                         )
                     return ApplicationSubmissionResult(
                         created=False,
                         applicant_id=applicant_name,
+                        resume_file_url=saved_resume,
+                        application_created=not application_exists,
                     )
-
-                normalized_phone = normalize_indian_phone(application.mobile)
-                phone_duplicates = await _find_applications(
-                    client,
-                    [
-                        ["phone_number", "=", normalized_phone],
-                        ["job_title", "=", job_id],
-                    ],
-                    sensitive_values,
-                )
-                if phone_duplicates:
-                    raise DuplicateApplication
 
                 cover_letter = application.cover_letter.strip()
                 consent_note = (
@@ -605,17 +732,26 @@ async def submit_public_application(
                         "Frappe did not confirm application creation."
                     )
 
-                await _attach_resume(
+                filename_digest = hashlib.sha256(
+                    f"{applicant_name}\0{job_id}".encode("utf-8")
+                ).hexdigest()[:16]
+                application_filename = (
+                    f"application-{filename_digest}-{filename}"
+                )[:200]
+                resume_file_url = await _attach_resume(
                     client,
                     applicant_name,
-                    filename,
+                    application_filename,
                     mime_type,
                     resume_content,
                     sensitive_values,
+                    update_applicant_field=True,
                 )
                 return ApplicationSubmissionResult(
                     created=True,
                     applicant_id=applicant_name,
+                    resume_file_url=resume_file_url,
+                    application_created=True,
                 )
     except FrappeConfigurationError:
         raise

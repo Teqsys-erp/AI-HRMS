@@ -155,7 +155,7 @@ def _deliver(
         logger.error(
             "SMTP rejected recipient; recipient_domain=%s; provider_response=%s",
             recipient_domain,
-            _safe_provider_response(rejected_response, recipient) or "unavailable",
+            provider_response or "unavailable",
         )
         raise SMTPDeliveryError(
             "SMTP rejected the recipient.",

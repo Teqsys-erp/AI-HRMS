@@ -1,6 +1,8 @@
 from uuid import UUID
 import logging
-from typing import Literal
+import re
+import traceback
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -33,6 +35,87 @@ from psycopg import Error as PsycopgError
 router = APIRouter(prefix="/api/public/jobs", tags=["public careers"])
 hr_router = APIRouter(tags=["HR candidate applications"])
 logger = logging.getLogger(__name__)
+
+
+def _safe_error_traceback(error: BaseException) -> str:
+    detail = "".join(
+        traceback.format_exception(type(error), error, error.__traceback__)
+    )
+    detail = re.sub(
+        r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}",
+        "[redacted email]",
+        detail,
+    )
+    detail = re.sub(
+        r"(?<!\w)\+?\d[\d\s().-]{6,}\d(?!\w)",
+        "[redacted phone]",
+        detail,
+    )
+    detail = re.sub(
+        r"(?i)\b(?:token|bearer|password|api[_-]?key)\s*[:= ]\s*[^\s,;]+",
+        "[redacted credential]",
+        detail,
+    )
+    detail = re.sub(
+        r"(?i)(https?://)[^/\s:@]+:[^/\s@]+@",
+        r"\1[redacted]@",
+        detail,
+    )
+    return detail[-4000:]
+
+
+async def _queue_application_workflow(
+    *,
+    submission: Any,
+    job_id: str,
+    job_snapshot: dict[str, Any],
+    email: str,
+    candidate_name: str,
+    job_title: str,
+    error_context: str,
+) -> tuple[str, str]:
+    try:
+        database.queue_workflow(
+            applicant_id=submission.applicant_id,
+            job_id=job_id,
+            job_snapshot=job_snapshot,
+            resume_file_url=submission.resume_file_url,
+        )
+    except (database.DatabaseUnavailable, PsycopgError) as error:
+        logger.error(
+            "%s; error_type=%s; traceback=%s",
+            error_context,
+            type(error).__name__,
+            _safe_error_traceback(error),
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "The application was saved, but AI screening could not be "
+                "queued. Retry with the same email address and job; the "
+                "existing application will be reused."
+            ),
+        ) from error
+
+    try:
+        email_status = await send_application_confirmation_once(
+            applicant_id=submission.applicant_id,
+            job_id=job_id,
+            email=email,
+            candidate_name=candidate_name,
+            job_title=job_title,
+        )
+    except (database.DatabaseUnavailable, PsycopgError) as error:
+        logger.error(
+            "Application confirmation status could not be recorded; "
+            "error_type=%s; traceback=%s",
+            type(error).__name__,
+            _safe_error_traceback(error),
+        )
+        email_status = "unavailable"
+    if email_status == "sent":
+        email_status = "accepted_by_provider"
+    return "queued", email_status
 
 
 class CandidateApplicationStatusUpdate(BaseModel):
@@ -224,67 +307,62 @@ async def submit_application(
     except DuplicateApplication as error:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="An application for this job and email address already exists.",
+            detail=str(error),
         ) from error
 
-    workflow_status = "unavailable"
-    try:
-        database.queue_workflow(
-            applicant_id=submission.applicant_id,
-            job_id=job_id,
-            job_snapshot=job.model_dump(mode="json"),
-        )
-        workflow_status = "queued"
-    except (database.DatabaseUnavailable, PsycopgError) as error:
-        logger.error(
-            "The public application was saved but could not be queued for "
-            "screening; error_type=%s",
-            type(error).__name__,
-        )
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=(
-                "Your application was saved, but AI screening could not be "
-                "queued. Retry with the same email address and job; the "
-                "existing application will be reused."
-            ),
-        )
-
-    application_email_status = "unavailable"
-    if workflow_status == "queued":
-        try:
-            application_email_status = await send_application_confirmation_once(
-                applicant_id=submission.applicant_id,
-                email=application.email,
-                candidate_name=application.full_name,
-                job_title=job.title,
-            )
-        except (database.DatabaseUnavailable, PsycopgError):
-            logger.error(
-                "The application was saved, but confirmation email status "
-                "could not be recorded."
-            )
+    workflow_status, application_email_status = await _queue_application_workflow(
+        submission=submission,
+        job_id=job_id,
+        job_snapshot=job.model_dump(mode="json"),
+        email=application.email,
+        candidate_name=application.full_name,
+        job_title=job.title,
+        error_context="Public application was saved but screening could not be queued",
+    )
 
     response.headers["Cache-Control"] = "no-store"
-    response.status_code = (
-        status.HTTP_201_CREATED if submission.created else status.HTTP_200_OK
+    application_created = (
+        submission.created
+        if submission.application_created is None
+        else submission.application_created
     )
-    return {
-        "status": "Application submitted",
-        "applicant_id": submission.applicant_id,
-        "application_status": "created" if submission.created else "existing",
-        "ai_workflow_status": workflow_status,
-        "ai_workflow_message": (
+    response.status_code = (
+        status.HTTP_201_CREATED if application_created else status.HTTP_200_OK
+    )
+    if application_created:
+        workflow_message = (
             "AI screening is queued."
             if workflow_status == "queued"
             else "Your application was saved, but AI screening could not be queued. "
             "Please contact the recruitment team if you need an update."
+        )
+    elif workflow_status == "queued":
+        workflow_message = (
+            "An application for this opening already exists. No duplicate candidate "
+            "record was created; the existing screening workflow was safely queued "
+            "or reused."
+        )
+    else:
+        workflow_message = (
+            "An application for this opening already exists and no duplicate "
+            "candidate record was created. Screening status could not be verified; "
+            "please contact the recruitment team."
+        )
+    return {
+        "status": (
+            "Application submitted"
+            if application_created
+            else "Application already exists"
         ),
+        "applicant_id": submission.applicant_id,
+        "application_status": "created" if application_created else "existing",
+        "ai_workflow_status": workflow_status,
+        "ai_workflow_message": workflow_message,
         "application_email_status": application_email_status,
         "application_email_message": (
-            "Application confirmation email was sent."
-            if application_email_status == "sent"
-            else "The application was saved, but email delivery could not be confirmed."
+            "The SMTP provider accepted the application confirmation; mailbox delivery is not confirmed."
+            if application_email_status == "accepted_by_provider"
+            else "The application was saved, but provider acceptance was not confirmed."
         ),
     }
 
@@ -341,44 +419,63 @@ async def submit_hr_application(
     except DuplicateApplication as error:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="An application for this job and email address already exists.",
+            detail=str(error),
         ) from error
 
-    workflow_status = "unavailable"
-    try:
-        database.queue_workflow(
-            applicant_id=submission.applicant_id,
-            job_id=job_id,
-            job_snapshot=job_snapshot,
-        )
-        workflow_status = "queued"
-    except (database.DatabaseUnavailable, PsycopgError):
-        logger.error(
-            "The HR-created application was saved but could not be queued "
-            "for screening."
-        )
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=(
-                "The candidate application was saved, but AI screening could "
-                "not be queued. Retry using the same email address and job; "
-                "the existing application will be reused."
-            ),
-        )
+    workflow_status, application_email_status = await _queue_application_workflow(
+        submission=submission,
+        job_id=job_id,
+        job_snapshot=job_snapshot,
+        email=application.email,
+        candidate_name=application.full_name,
+        job_title=str(job_snapshot.get("title") or "the role"),
+        error_context=(
+            "HR-created application was saved but screening could not be queued"
+        ),
+    )
 
     response.headers["Cache-Control"] = "no-store"
-    response.status_code = (
-        status.HTTP_201_CREATED if submission.created else status.HTTP_200_OK
+    application_created = (
+        submission.created
+        if submission.application_created is None
+        else submission.application_created
     )
-    return {
-        "status": "Application submitted",
-        "applicant_id": submission.applicant_id,
-        "application_status": "created" if submission.created else "existing",
-        "ai_workflow_status": workflow_status,
-        "ai_workflow_message": (
+    response.status_code = (
+        status.HTTP_201_CREATED if application_created else status.HTTP_200_OK
+    )
+    if application_created:
+        workflow_message = (
             "AI screening is queued."
             if workflow_status == "queued"
             else "The application was saved, but AI screening could not be queued."
+        )
+    elif workflow_status == "queued":
+        workflow_message = (
+            "An application for this opening already exists. No duplicate candidate "
+            "record was created; the existing screening workflow was safely queued "
+            "or reused."
+        )
+    else:
+        workflow_message = (
+            "An application for this opening already exists and no duplicate "
+            "candidate record was created. Screening status could not be verified; "
+            "please contact the recruitment team."
+        )
+    return {
+        "status": (
+            "Application submitted"
+            if application_created
+            else "Application already exists"
+        ),
+        "applicant_id": submission.applicant_id,
+        "application_status": "created" if application_created else "existing",
+        "ai_workflow_status": workflow_status,
+        "ai_workflow_message": workflow_message,
+        "application_email_status": application_email_status,
+        "application_email_message": (
+            "The SMTP provider accepted the application confirmation; mailbox delivery is not confirmed."
+            if application_email_status == "accepted_by_provider"
+            else "The application was saved, but provider acceptance was not confirmed."
         ),
     }
 
@@ -431,7 +528,7 @@ async def skip_hr_application_round(
 ) -> dict[str, str]:
     actor = await require_hr_user(request)
     try:
-        workflow_id = database.get_workflow_id_for_application(applicant_id)
+        workflow_id = database.get_workflow_id_for_application(applicant_id, job_id)
         if not workflow_id:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,

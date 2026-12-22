@@ -141,6 +141,7 @@ function CareersPage() {
   const [applicationError, setApplicationError] = useState<string | null>(null)
   const [applicationPending, setApplicationPending] = useState(false)
   const [applicationSuccess, setApplicationSuccess] = useState(false)
+  const [applicationAlreadyExists, setApplicationAlreadyExists] = useState(false)
   const [applicationWorkflowMessage, setApplicationWorkflowMessage] = useState('')
   const [submittedApplicantId, setSubmittedApplicantId] = useState('')
   const [applicationKey, setApplicationKey] = useState(() => crypto.randomUUID())
@@ -277,6 +278,7 @@ function CareersPage() {
   const openApplication = (jobId: string) => {
     setApplicationError(null)
     setApplicationSuccess(false)
+    setApplicationAlreadyExists(false)
     setApplicationWorkflowMessage('')
     setSubmittedApplicantId('')
     setApplicationKey(crypto.randomUUID())
@@ -291,6 +293,7 @@ function CareersPage() {
     setDetailLoading(false)
     setApplicationOpen(false)
     setApplicationSuccess(false)
+    setApplicationAlreadyExists(false)
     setApplicationError(null)
   }
 
@@ -306,6 +309,7 @@ function CareersPage() {
     setApplicationPending(true)
     try {
       const receipt = await submitCareerApplication(selectedJob.id, application, key)
+      setApplicationAlreadyExists(receipt.applicationStatus === 'existing')
       setApplicationWorkflowMessage(receipt.aiWorkflowMessage)
       setSubmittedApplicantId(receipt.applicantId)
       setApplicationSuccess(true)
@@ -503,8 +507,13 @@ function CareersPage() {
                     {applicationSuccess && (
                       <div className="career-application-success" role="status">
                         <CheckCircle2 size={34} />
-                        <h3>Application submitted</h3>
-                        <p>Your application for {selectedJob.title} has been saved. Reference: {submittedApplicantId}. {applicationWorkflowMessage}</p>
+                        <h3>{applicationAlreadyExists ? 'Application already exists' : 'Application submitted'}</h3>
+                        <p>
+                          {applicationAlreadyExists
+                            ? `An application for ${selectedJob.title} was already on file. No duplicate candidate record was created.`
+                            : `Your application for ${selectedJob.title} has been saved.`}{' '}
+                          Reference: {submittedApplicantId}. {applicationWorkflowMessage}
+                        </p>
                         <button type="button" className="careers-detail-button" onClick={closeJobDetails}>Back to opportunities</button>
                       </div>
                     )}

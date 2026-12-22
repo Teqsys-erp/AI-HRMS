@@ -260,6 +260,8 @@ class RecruitmentPipelineCandidate(BaseModel):
     missing_skills: list[str] = Field(default_factory=list)
     assessment_invitation_status: str | None = None
     assessment_invitation_error: str | None = None
+    application_confirmation_status: str | None = None
+    application_confirmation_error: str | None = None
     resume_email_status: str | None = None
     resume_email_error: str | None = None
     email_history: list[EmailCommunicationHistory] = Field(default_factory=list)

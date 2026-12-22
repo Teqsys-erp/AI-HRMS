@@ -72,6 +72,19 @@ function formatDate(value?: string) {
   })
 }
 
+function formatEmailStatus(value?: string) {
+  if (!value) return 'Not sent'
+  if (value === 'sent' || value === 'accepted_by_provider') {
+    return 'Accepted by provider; delivery unconfirmed'
+  }
+  if (value === 'delivered') return 'Delivered'
+  if (value === 'failed') return 'Failed'
+  if (value === 'pending' || value === 'sending' || value === 'retry_pending') {
+    return 'Pending'
+  }
+  return value
+}
+
 function formatCount(value: number | null | undefined) {
   return value === null || value === undefined ? '—' : value.toLocaleString()
 }
@@ -408,7 +421,7 @@ function HRDashboardPage() {
           if (screeningFilter === 'rejected') return status === 'rejected'
           if (screeningFilter === 'needs_hr_review') return status === 'needs_hr_review'
           if (screeningFilter === 'pending') return status === 'pending'
-          return status === 'failed'
+          return false
         })
     if (!searchTerm) return filtered
     return filtered.filter((candidate) =>
@@ -879,7 +892,6 @@ function HRDashboardPage() {
                       <option value="rejected">Rejected</option>
                       <option value="needs_hr_review">Needs HR Review</option>
                       <option value="pending">Pending Screening</option>
-                      <option value="failed">Failed</option>
                     </select>
                   </label>
                   <Link
@@ -893,15 +905,19 @@ function HRDashboardPage() {
 
               {data.bffAvailable && visibleApplications.length > 0 ? (
                 <div className="overflow-x-auto">
-                  <table className="w-full min-w-[1450px] text-left">
+                  <table className="w-full min-w-[1600px] text-left">
                     <thead>
                       <tr className="bg-slate-50/70 text-[9px] font-bold uppercase tracking-[0.1em] text-slate-400">
                         <th className="px-4 py-3 sm:px-5">Candidate</th>
                         <th className="px-4 py-3">Applied position</th>
                         <th className="px-4 py-3">AI match</th>
                         <th className="px-4 py-3">Screening</th>
+                        <th className="px-4 py-3">Eligibility</th>
                         <th className="px-4 py-3">Matched skills</th>
                         <th className="px-4 py-3">Missing skills</th>
+                        <th className="px-4 py-3">Screening explanation</th>
+                        <th className="px-4 py-3">Screening error</th>
+                        <th className="px-4 py-3">Application email</th>
                         <th className="px-4 py-3">Aptitude invitation</th>
                         <th className="px-4 py-3">Aptitude score</th>
                         <th className="px-4 py-3">Aptitude completed</th>
@@ -914,7 +930,10 @@ function HRDashboardPage() {
                       {visibleApplications.slice(0, 6).map((candidate) => {
                         const score = candidate.ai_match_score
                         return (
-                          <tr key={candidate.name} className="transition hover:bg-slate-50/70">
+                          <tr
+                            key={`${candidate.job_id ?? ''}:${candidate.name}`}
+                            className="transition hover:bg-slate-50/70"
+                          >
                             <td className="px-4 py-3 sm:px-5">
                               <div className="flex items-center gap-2.5">
                                 <span className="grid size-8 shrink-0 place-items-center rounded-full bg-gradient-to-br from-indigo-100 to-violet-100 text-[10px] font-bold text-indigo-700">
@@ -946,10 +965,22 @@ function HRDashboardPage() {
                               {candidate.screening_status || 'Pending screening'}
                             </td>
                             <td className="px-4 py-3 text-[10px] text-slate-600">
+                              {candidate.eligibility_status || 'Pending'}
+                            </td>
+                            <td className="px-4 py-3 text-[10px] text-slate-600">
                               {candidate.matched_skills?.map((item) => item.name).join(', ') || '—'}
                             </td>
                             <td className="max-w-44 px-4 py-3 text-[10px] text-slate-600">
                               {candidate.missing_skills?.join(', ') || '—'}
+                            </td>
+                            <td className="max-w-56 px-4 py-3 text-[10px] text-slate-600">
+                              {candidate.screening_reasons?.join(' ') || '—'}
+                            </td>
+                            <td className="max-w-48 px-4 py-3 text-[10px] text-rose-700">
+                              {candidate.screening_error || '—'}
+                            </td>
+                            <td className="max-w-48 px-4 py-3 text-[10px] text-slate-600">
+                              {formatEmailStatus(candidate.application_confirmation_status)}
                             </td>
                             <td className="px-4 py-3 text-[10px] text-slate-600">
                               {candidate.assessment_invitation_status || 'Not generated'}
@@ -967,7 +998,7 @@ function HRDashboardPage() {
                               {candidate.aptitude_status || 'Not started'}
                             </td>
                             <td className="px-4 py-3 text-[10px] text-slate-600">
-                              {candidate.resume_email_status || 'Not sent'}
+                              {formatEmailStatus(candidate.resume_email_status)}
                             </td>
                             <td className="whitespace-nowrap px-4 py-3 text-[10px] text-slate-500">
                               {formatDate(candidate.creation)}

@@ -101,6 +101,56 @@ class SMTPEmailTests(unittest.TestCase):
                     html_content="<p>Test</p>",
                 )
 
+    def test_refused_recipient_is_reported_without_leaking_address(self) -> None:
+        smtp = MagicMock()
+        smtp.__enter__.return_value = smtp
+        smtp.send_message.side_effect = smtplib.SMTPRecipientsRefused(
+            {
+                "recipient@example.test": (
+                    550,
+                    b"Mailbox rejected recipient@example.test",
+                )
+            }
+        )
+        settings = SimpleNamespace(
+            require_smtp_credentials=lambda: (
+                "smtp.example.test",
+                587,
+                "smtp-user",
+                "smtp-password",
+                "sender@example.test",
+                "AI-HRMS",
+                True,
+            )
+        )
+
+        with (
+            patch(
+                "app.services.smtp_email.get_settings",
+                return_value=settings,
+            ),
+            patch(
+                "app.services.smtp_email.smtplib.SMTP",
+                return_value=smtp,
+            ),
+        ):
+            with self.assertRaises(SMTPDeliveryError) as raised:
+                _deliver(
+                    recipient="recipient@example.test",
+                    subject="Test",
+                    text_content="Test",
+                    html_content="<p>Test</p>",
+                )
+
+        self.assertTrue(raised.exception.confirmed_not_delivered)
+        self.assertNotIn(
+            "recipient@example.test",
+            raised.exception.provider_response or "",
+        )
+        self.assertIn(
+            "[redacted email]",
+            raised.exception.provider_response or "",
+        )
 
 
 class AdminEmailEndpointTests(unittest.IsolatedAsyncioTestCase):

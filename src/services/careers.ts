@@ -183,6 +183,7 @@ export type CandidateApplication = {
 
 export type ApplicationSubmissionReceipt = {
   applicantId: string
+  applicationStatus: 'created' | 'existing'
   aiWorkflowStatus: 'queued' | 'unavailable' | 'unknown'
   aiWorkflowMessage: string
 }
@@ -247,7 +248,7 @@ async function submitApplication(
       : Array.isArray(detail) && detail.every((item) => typeof item === 'string')
         ? detail.join(' ')
         : response.status === 409
-          ? 'An application for this job and email address already exists.'
+          ? 'This candidate conflicts with an existing application. Please contact the recruitment team.'
           : 'Your application could not be submitted. Please try again.'
     throw new CareersApiError(message)
   }
@@ -260,6 +261,14 @@ async function submitApplication(
       'The application service did not confirm the saved Frappe applicant record.',
     )
   }
+  if (
+    payload.application_status !== 'created' &&
+    payload.application_status !== 'existing'
+  ) {
+    throw new CareersApiError(
+      'The application service did not confirm whether it created or reused the applicant record.',
+    )
+  }
   const workflowStatus = payload.ai_workflow_status
   const message = typeof payload.ai_workflow_message === 'string'
     ? payload.ai_workflow_message
@@ -267,6 +276,7 @@ async function submitApplication(
   if (workflowStatus === 'queued' || workflowStatus === 'unavailable') {
     return {
       applicantId: payload.applicant_id,
+      applicationStatus: payload.application_status,
       aiWorkflowStatus: workflowStatus,
       aiWorkflowMessage: message ?? (
         workflowStatus === 'queued'
@@ -277,6 +287,7 @@ async function submitApplication(
   }
   return {
     applicantId: payload.applicant_id,
+    applicationStatus: payload.application_status,
     aiWorkflowStatus: 'unknown',
     aiWorkflowMessage:
       'Your application was saved, but the AI screening status could not be verified.',

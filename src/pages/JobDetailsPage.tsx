@@ -359,7 +359,9 @@ function JobDetailsPage() {
       )
       setManualApplicationOpen(false)
       setManualApplicationNotice(
-        `Candidate added to ${job?.job_title ?? 'this job opening'} (Frappe Applicant: ${receipt.applicantId}). ${receipt.aiWorkflowMessage}`,
+        receipt.applicationStatus === 'existing'
+          ? `An application for this candidate already exists for ${job?.job_title ?? 'this job opening'}. No duplicate candidate record was created. (Frappe Applicant: ${receipt.applicantId}). ${receipt.aiWorkflowMessage}`
+          : `Candidate added to ${job?.job_title ?? 'this job opening'} (Frappe Applicant: ${receipt.applicantId}). ${receipt.aiWorkflowMessage}`,
       )
       setRefreshVersion((version) => version + 1)
       refreshNotifications()

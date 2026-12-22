@@ -37,9 +37,14 @@ export type CandidateApplication = {
   applicant_rating?: number
   ai_match_score?: number
   screening_status?: string
+  screening_error?: string
+  eligibility_status?: string
+  screening_reasons?: string[]
   matched_skills?: Array<{ name: string; evidence: string }>
   missing_skills?: string[]
   assessment_invitation_status?: string
+  application_confirmation_status?: string
+  application_confirmation_error?: string
   resume_email_status?: string
   resume_email_error?: string
   assessment_score?: number
@@ -156,7 +161,6 @@ export async function fetchHRApplications(
       cover_letter: optionalString(value, 'cover_letter'),
       resume_attachment: optionalString(value, 'resume_attachment'),
       applicant_rating: optionalNumber(value, 'applicant_rating'),
-      ai_match_score: optionalNumber(value, 'ai_match_score'),
       creation: optionalString(value, 'creation'),
     }
   })
@@ -321,22 +325,40 @@ export async function fetchHRDashboardData(): Promise<HRDashboardData> {
     }
   }
 
-  const pipelineByApplicant = new Map(
+  const pipelineByApplication = new Map(
     pipelineResult.status === 'fulfilled'
-      ? pipelineResult.value.map((candidate) => [candidate.applicant_id, candidate])
+      ? pipelineResult.value.map((candidate) => [
+          `${candidate.job_id}\u0000${candidate.applicant_id}`,
+          candidate,
+        ])
       : [],
   )
   const normalizedCandidates = candidates.map((candidate) => {
-    const pipeline = pipelineByApplicant.get(candidate.name)
+    const pipeline = candidate.job_id
+      ? pipelineByApplication.get(`${candidate.job_id}\u0000${candidate.name}`)
+      : undefined
     return {
       ...candidate,
       status: candidate.status ?? 'Open',
-      ai_match_score: pipeline?.resume_score ?? candidate.ai_match_score,
+      ai_match_score: pipeline?.resume_score ?? undefined,
       screening_status: pipeline?.screening_status,
+      screening_reasons: pipeline?.screening_reasons,
+      screening_error: pipeline?.screening_error ?? undefined,
+      eligibility_status: pipeline?.eligible_for_assessment === true
+        ? 'Eligible for assessment'
+        : pipeline?.screening_status === 'needs_hr_review'
+          ? 'Needs HR review'
+          : pipeline?.eligible_for_assessment === false
+            ? 'Not eligible'
+            : 'Pending',
       matched_skills: pipeline?.matched_skills,
       missing_skills: pipeline?.missing_skills,
       assessment_invitation_status:
         pipeline?.assessment_invitation_status ?? undefined,
+      application_confirmation_status:
+        pipeline?.application_confirmation_status ?? undefined,
+      application_confirmation_error:
+        pipeline?.application_confirmation_error ?? undefined,
       resume_email_status: pipeline?.resume_email_status ?? undefined,
       resume_email_error: pipeline?.resume_email_error ?? undefined,
       assessment_score: pipeline?.assessment_score ?? undefined,
@@ -344,6 +366,54 @@ export async function fetchHRDashboardData(): Promise<HRDashboardData> {
       recruitment_stage: pipeline?.recruitment_stage ?? candidate.recruitment_stage,
     }
   })
+  const knownApplications = new Set(
+    normalizedCandidates.map(
+      (candidate) => `${candidate.job_id ?? ''}\u0000${candidate.name}`,
+    ),
+  )
+  if (pipelineResult.status === 'fulfilled') {
+    for (const pipeline of pipelineResult.value) {
+      const key = `${pipeline.job_id}\u0000${pipeline.applicant_id}`
+      if (knownApplications.has(key)) continue
+      normalizedCandidates.push({
+        name: pipeline.applicant_id,
+        applicant_name: pipeline.candidate_name,
+        email_id: pipeline.email,
+        phone_number: pipeline.phone ?? undefined,
+        job_id: pipeline.job_id,
+        job_title: pipeline.job_title,
+        status: pipeline.status,
+        custom_application_status:
+          pipeline.recruitment_stage ?? pipeline.status,
+        creation: pipeline.application_date ?? pipeline.created_at,
+        ai_match_score: pipeline.resume_score ?? undefined,
+        screening_status: pipeline.screening_status,
+        screening_error: pipeline.screening_error ?? undefined,
+        eligibility_status: pipeline.eligible_for_assessment === true
+          ? 'Eligible for assessment'
+          : pipeline.screening_status === 'needs_hr_review'
+            ? 'Needs HR review'
+            : pipeline.eligible_for_assessment === false
+              ? 'Not eligible'
+              : 'Pending',
+        screening_reasons: pipeline.screening_reasons,
+        matched_skills: pipeline.matched_skills,
+        missing_skills: pipeline.missing_skills,
+        assessment_invitation_status:
+          pipeline.assessment_invitation_status ?? undefined,
+        application_confirmation_status:
+          pipeline.application_confirmation_status ?? undefined,
+        application_confirmation_error:
+          pipeline.application_confirmation_error ?? undefined,
+        resume_email_status: pipeline.resume_email_status ?? undefined,
+        resume_email_error: pipeline.resume_email_error ?? undefined,
+        assessment_score: pipeline.assessment_score ?? undefined,
+        aptitude_status: pipeline.aptitude_status ?? undefined,
+        recruitment_stage: pipeline.recruitment_stage ?? undefined,
+      })
+      knownApplications.add(key)
+    }
+  }
 
   const resumeShortlistedCount =
     pipelineResult.status === 'fulfilled'

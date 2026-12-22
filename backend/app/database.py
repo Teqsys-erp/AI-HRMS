@@ -708,6 +708,8 @@ def claim_email_delivery(
     subject: str | None = None,
     provider_reference: str | None = None,
 ) -> bool:
+    if workflow_id is None:
+        return False
     with connect_database() as conn:
         with conn.transaction():
             conn.execute(
@@ -716,7 +718,8 @@ def claim_email_delivery(
                     id, application_id, workflow_id, email_type, status,
                     recipient_email, subject, provider_reference
                 ) VALUES (%s, %s, %s, %s, 'pending', %s, %s, %s)
-                ON CONFLICT (application_id, email_type) DO NOTHING
+                ON CONFLICT (workflow_id, email_type)
+                    WHERE workflow_id IS NOT NULL DO NOTHING
                 """,
                 (
                     str(uuid4()),
@@ -738,7 +741,7 @@ def claim_email_delivery(
                     subject = COALESCE(%s, subject),
                     provider_reference = COALESCE(%s, provider_reference),
                     provider_status = NULL
-                WHERE application_id = %s AND email_type = %s
+                WHERE workflow_id = %s AND email_type = %s
                   AND (
                     status = 'pending'
                     OR (
@@ -753,7 +756,7 @@ def claim_email_delivery(
                     recipient_email,
                     subject,
                     provider_reference,
-                    application_id,
+                    workflow_id,
                     email_type,
                 ),
             ).fetchone()
@@ -775,7 +778,7 @@ def claim_email_delivery(
 
 def get_email_delivery(
     *,
-    application_id: str,
+    workflow_id: str,
     email_type: str,
 ) -> dict[str, Any] | None:
     with connect_database() as conn:
@@ -785,16 +788,16 @@ def get_email_delivery(
                    provider_response, recipient_email, subject, sent_at,
                    retry_count
             FROM ai_recruitment_email_deliveries
-            WHERE application_id = %s AND email_type = %s
+            WHERE workflow_id = %s AND email_type = %s
             """,
-            (application_id, email_type),
+            (workflow_id, email_type),
         ).fetchone()
     return dict(row) if row else None
 
 
 def finish_email_delivery(
     *,
-    application_id: str,
+    workflow_id: str,
     email_type: str,
     provider_reference: str | None = None,
     error_code: str | None = None,
@@ -813,7 +816,7 @@ def finish_email_delivery(
                     provider_response = COALESCE(%s, provider_response),
                     error_code = %s,
                     sent_at = CASE WHEN %s THEN now() ELSE NULL END
-                WHERE application_id = %s AND email_type = %s
+                WHERE workflow_id = %s AND email_type = %s
                   AND status = 'sending'
                 RETURNING id, retry_count
                 """,
@@ -824,7 +827,7 @@ def finish_email_delivery(
                     provider_response,
                     error_code,
                     delivered,
-                    application_id,
+                    workflow_id,
                     email_type,
                 ),
             ).fetchone()
@@ -896,29 +899,47 @@ def queue_workflow(
     applicant_id: str,
     job_id: str,
     job_snapshot: dict[str, Any],
+    resume_file_url: str | None = None,
 ) -> str:
     workflow_id = str(uuid4())
     with connect_database() as conn:
         created = conn.execute(
             """
             INSERT INTO ai_recruitment_workflows (
-                id, application_id, job_id, job_snapshot, status
-            ) VALUES (%s, %s, %s, %s, 'pending')
-            ON CONFLICT (application_id) DO NOTHING
+                id, application_id, job_id, job_snapshot, status,
+                resume_file_url
+            ) VALUES (%s, %s, %s, %s, 'pending', %s)
+            ON CONFLICT (application_id, job_id) DO NOTHING
             RETURNING id
             """,
-            (workflow_id, applicant_id, job_id, Jsonb(job_snapshot)),
+            (
+                workflow_id,
+                applicant_id,
+                job_id,
+                Jsonb(job_snapshot),
+                resume_file_url,
+            ),
         ).fetchone()
         row = conn.execute(
             """
             SELECT id, job_id FROM ai_recruitment_workflows
-            WHERE application_id = %s
+            WHERE application_id = %s AND job_id = %s
             """,
-            (applicant_id,),
+            (applicant_id, job_id),
         ).fetchone()
-        if not row or row["job_id"] != job_id:
+        if not row:
             raise DatabaseUnavailable(
-                "The existing AI workflow does not match this application."
+                "The workflow for this job application could not be saved."
+            )
+        if resume_file_url:
+            conn.execute(
+                """
+                UPDATE ai_recruitment_workflows
+                SET resume_file_url = COALESCE(resume_file_url, %s),
+                    updated_at = now()
+                WHERE id = %s
+                """,
+                (resume_file_url, row["id"]),
             )
         if created:
             conn.execute(
@@ -984,14 +1005,20 @@ def reconcile_workflow_job(
     return row is not None
 
 
-def get_workflow_id_for_application(applicant_id: str) -> str | None:
+def get_workflow_id_for_application(
+    applicant_id: str,
+    job_id: str | None = None,
+) -> str | None:
     with connect_database() as conn:
         row = conn.execute(
             """
             SELECT id FROM ai_recruitment_workflows
             WHERE application_id = %s
+              AND (%s IS NULL OR job_id = %s)
+            ORDER BY created_at DESC
+            LIMIT 1
             """,
-            (applicant_id,),
+            (applicant_id, job_id, job_id),
         ).fetchone()
     return str(row["id"]) if row else None
 
@@ -1015,6 +1042,10 @@ def claim_workflow() -> dict[str, Any] | None:
                         error_code,
                         'workflow_retry_limit_exhausted'
                     ),
+                    last_error_detail = COALESCE(
+                        last_error_detail,
+                        'Automated screening retries were exhausted.'
+                    ),
                     screening_reasons = CASE
                         WHEN resume_score IS NULL
                           AND screening_reasons = '[]'::jsonb
@@ -1032,11 +1063,17 @@ def claim_workflow() -> dict[str, Any] | None:
             )
             row = conn.execute(
                 """
-                SELECT id, application_id, job_id, job_snapshot
+                SELECT id, application_id, job_id, job_snapshot,
+                       resume_file_url
                 FROM ai_recruitment_workflows
-                WHERE retry_count < 3 AND (
-                    status = 'pending'
-                    OR (status = 'failed' AND updated_at < now() - interval '30 seconds')
+                WHERE retry_count < 3
+                  AND NOT EXISTS (
+                      SELECT 1 FROM ai_recruitment_decisions decision
+                      WHERE decision.workflow_id = ai_recruitment_workflows.id
+                  )
+                  AND (
+                    (status = 'pending' AND next_attempt_at <= now())
+                    OR (status = 'failed' AND next_attempt_at <= now())
                     OR (status = 'processing' AND updated_at < now() - interval '6 minutes')
                     OR (
                         status = 'needs_hr_review'
@@ -1066,7 +1103,7 @@ def claim_workflow() -> dict[str, Any] | None:
                         WHEN resume_score IS NULL THEN NULL
                         ELSE screening_completed_at
                     END,
-                    error_code = NULL, updated_at = now()
+                    next_attempt_at = now(), updated_at = now()
                 WHERE id = %s
                 """,
                 (row["id"],),
@@ -1085,6 +1122,23 @@ def save_screening_result(
     eligible_for_interview: bool,
     screening_status: str,
 ) -> None:
+    if (
+        isinstance(resume_score, bool)
+        or not isinstance(resume_score, int)
+        or not 0 <= resume_score <= 100
+    ):
+        raise ValueError("Resume screening score must be an integer from 0 to 100.")
+    if eligible_for_interview != (screening_status == "shortlisted"):
+        raise ValueError("Resume screening status and eligibility do not match.")
+
+    workflow_status_and_stage = {
+        "shortlisted": ("processing", "Shortlisted for Aptitude"),
+        "rejected": ("completed", "Not Qualified for Aptitude"),
+        "needs_hr_review": ("needs_hr_review", "HR Review"),
+    }.get(screening_status)
+    if workflow_status_and_stage is None:
+        raise ValueError("Resume screening returned an unsupported status.")
+
     with connect_database() as conn:
         conn.execute(
             """
@@ -1094,21 +1148,19 @@ def save_screening_result(
                 screening_reasons = %s, screening_evidence = %s,
                 recruitment_stage = %s, screening_status = %s,
                 screening_completed_at = now(),
+                error_code = NULL, last_error_detail = NULL,
+                next_attempt_at = now(),
                 updated_at = now()
             WHERE id = %s
             """,
             (
-                "processing" if eligible_for_interview else "needs_hr_review",
+                workflow_status_and_stage[0],
                 resume_score,
                 Jsonb(matched_skills),
                 Jsonb(missing_skills),
                 Jsonb(screening_reasons),
                 Jsonb(screening_evidence),
-                (
-                    "Shortlisted for Aptitude"
-                    if eligible_for_interview
-                    else "Not Qualified for Aptitude"
-                ),
+                workflow_status_and_stage[1],
                 screening_status,
                 workflow_id,
             ),
@@ -1146,13 +1198,22 @@ def mark_needs_hr_review(
             SET status = 'needs_hr_review',
                 recruitment_stage = 'HR Review',
                 screening_status = 'needs_hr_review',
-                screening_completed_at = now(),
+                screening_completed_at = CASE
+                    WHEN resume_score IS NULL THEN NULL
+                    ELSE now()
+                END,
                 error_code = %s,
-                screening_reasons = %s, updated_at = now()
+                last_error_detail = %s,
+                screening_reasons = CASE
+                    WHEN resume_score IS NULL THEN %s
+                    ELSE screening_reasons
+                END,
+                updated_at = now()
             WHERE id = %s
             """,
             (
                 (error_code or reason)[:80],
+                reason[:500],
                 Jsonb([reason]),
                 workflow_id,
             ),
@@ -1466,19 +1527,27 @@ def list_recruitment_workflows(limit: int = 100) -> list[dict[str, Any]]:
         rows = conn.execute(
             f"""
             SELECT w.id, w.application_id, w.job_id, w.job_snapshot,
+                   w.resume_file_url,
                    w.status, w.recruitment_stage, w.resume_score,
                    w.screening_status, w.screening_completed_at,
                    w.matched_skills, w.missing_skills,
                    w.screening_reasons, w.screening_evidence, w.error_code
-                       AS workflow_error_code, w.final_score,
+                       AS workflow_error_code, w.last_error_detail
+                       AS workflow_error_detail, w.final_score,
                    {_TOTAL_SCORE_SELECT},
                    w.recommendation, w.evaluation, w.created_at, w.updated_at,
                    a.status AS aptitude_status, a.score AS aptitude_score,
                    a.percentage AS aptitude_percentage,
                    ed.status AS assessment_invitation_status,
                    ed.error_code AS assessment_invitation_error,
+                   ed.provider_status AS assessment_invitation_provider_status,
+                   app_email.status AS application_confirmation_status,
+                   app_email.error_code AS application_confirmation_error,
+                   app_email.provider_status
+                       AS application_confirmation_provider_status,
                    re.status AS resume_email_status,
                    re.error_code AS resume_email_error,
+                   re.provider_status AS resume_email_provider_status,
                    COALESCE(a.total_score, a.percentage) AS assessment_score,
                    COALESCE(a.total_passed, a.passed) AS assessment_passed,
                    (
@@ -1494,10 +1563,13 @@ def list_recruitment_workflows(limit: int = 100) -> list[dict[str, Any]]:
             FROM ai_recruitment_workflows w
             LEFT JOIN ai_aptitude_sessions a ON a.workflow_id = w.id
             LEFT JOIN ai_recruitment_email_deliveries ed
-              ON ed.application_id = w.application_id
+              ON ed.workflow_id = w.id
              AND ed.email_type = 'aptitude_invitation'
+            LEFT JOIN ai_recruitment_email_deliveries app_email
+              ON app_email.workflow_id = w.id
+             AND app_email.email_type = 'application_confirmation'
             LEFT JOIN ai_recruitment_email_deliveries re
-              ON re.application_id = w.application_id
+              ON re.workflow_id = w.id
              AND re.email_type = 'resume_rejection'
             LEFT JOIN ai_interview_sessions i ON i.workflow_id = w.id
             LEFT JOIN ai_recruitment_decisions d ON d.workflow_id = w.id
@@ -1597,19 +1669,27 @@ def get_recruitment_workflow(workflow_id: UUID) -> dict[str, Any] | None:
         row = conn.execute(
             f"""
             SELECT w.id, w.application_id, w.job_id, w.job_snapshot,
+                   w.resume_file_url,
                    w.status, w.recruitment_stage, w.resume_score,
                    w.screening_status, w.screening_completed_at,
                    w.matched_skills, w.missing_skills,
                    w.screening_reasons, w.screening_evidence, w.error_code
-                       AS workflow_error_code, w.final_score,
+                       AS workflow_error_code, w.last_error_detail
+                       AS workflow_error_detail, w.final_score,
                    {_TOTAL_SCORE_SELECT},
                    w.recommendation, w.evaluation, w.created_at, w.updated_at,
                    a.id AS aptitude_session_id, a.status AS aptitude_status,
                    a.score AS aptitude_score, a.percentage AS aptitude_percentage,
                    ed.status AS assessment_invitation_status,
                    ed.error_code AS assessment_invitation_error,
+                   ed.provider_status AS assessment_invitation_provider_status,
+                   app_email.status AS application_confirmation_status,
+                   app_email.error_code AS application_confirmation_error,
+                   app_email.provider_status
+                       AS application_confirmation_provider_status,
                    re.status AS resume_email_status,
                    re.error_code AS resume_email_error,
+                   re.provider_status AS resume_email_provider_status,
                    COALESCE(a.total_score, a.percentage) AS assessment_score,
                    COALESCE(a.total_passed, a.passed) AS assessment_passed,
                    (
@@ -1658,8 +1738,9 @@ def get_recruitment_workflow(workflow_id: UUID) -> dict[str, Any] | None:
                                ) ORDER BY eh.created_at
                            )
                            FROM ai_recruitment_email_deliveries eh
-                           WHERE eh.application_id = w.application_id
+                           WHERE eh.workflow_id = w.id
                              AND eh.email_type IN (
+                                 'application_confirmation',
                                  'aptitude_invitation',
                                  'resume_rejection',
                                  'final_status_accepted',
@@ -1671,10 +1752,13 @@ def get_recruitment_workflow(workflow_id: UUID) -> dict[str, Any] | None:
             FROM ai_recruitment_workflows w
             LEFT JOIN ai_aptitude_sessions a ON a.workflow_id = w.id
             LEFT JOIN ai_recruitment_email_deliveries ed
-              ON ed.application_id = w.application_id
+              ON ed.workflow_id = w.id
              AND ed.email_type = 'aptitude_invitation'
+            LEFT JOIN ai_recruitment_email_deliveries app_email
+              ON app_email.workflow_id = w.id
+             AND app_email.email_type = 'application_confirmation'
             LEFT JOIN ai_recruitment_email_deliveries re
-              ON re.application_id = w.application_id
+              ON re.workflow_id = w.id
              AND re.email_type = 'resume_rejection'
             LEFT JOIN ai_interview_sessions i ON i.workflow_id = w.id
             LEFT JOIN ai_recruitment_decisions d ON d.workflow_id = w.id
@@ -1862,28 +1946,60 @@ def record_recruitment_stage_change(
             )
 
 
-def set_workflow_failed(workflow_id: str, error_code: str) -> None:
+def set_workflow_failed(
+    workflow_id: str,
+    error_code: str,
+    error_detail: str,
+) -> bool:
     safe_code = error_code[:80]
     with connect_database() as conn:
-        conn.execute(
+        row = conn.execute(
             """
             UPDATE ai_recruitment_workflows
-            SET status = 'failed',
+            SET status = CASE WHEN retry_count < 3 THEN 'pending' ELSE 'failed' END,
                 screening_status = CASE
+                    WHEN resume_score IS NULL AND retry_count < 3 THEN 'pending'
                     WHEN resume_score IS NULL THEN 'needs_hr_review'
                     ELSE screening_status
                 END,
                 recruitment_stage = CASE
+                    WHEN resume_score IS NULL AND retry_count < 3
+                        THEN 'Resume Screening'
                     WHEN resume_score IS NULL THEN 'HR Review'
                     ELSE recruitment_stage
                 END,
+                screening_completed_at = CASE
+                    WHEN resume_score IS NULL THEN NULL
+                    ELSE screening_completed_at
+                END,
+                screening_reasons = CASE
+                    WHEN resume_score IS NULL AND retry_count >= 3
+                    THEN jsonb_build_array(
+                        'Automated screening did not complete; HR review is required.'
+                    )
+                    ELSE screening_reasons
+                END,
                 error_code = %s,
+                last_error_detail = %s,
+                next_attempt_at = CASE
+                    WHEN retry_count < 3 THEN now() + make_interval(
+                        secs => LEAST(
+                            30 * power(2, GREATEST(retry_count - 1, 0)),
+                            300
+                        )::int
+                    )
+                    ELSE now()
+                END,
                 updated_at = now()
             WHERE id = %s
+            RETURNING (
+                resume_score IS NULL AND retry_count >= 3
+            ) AS screening_incomplete
             """,
-            (safe_code, workflow_id),
-        )
+            (safe_code, error_detail[:500], workflow_id),
+        ).fetchone()
         conn.commit()
+    return bool(row and row["screening_incomplete"])
 
 
 def retry_screening_workflow(workflow_id: UUID) -> bool:
@@ -1894,12 +2010,24 @@ def retry_screening_workflow(workflow_id: UUID) -> bool:
                 UPDATE ai_recruitment_workflows
                 SET status = 'pending',
                     screening_status = 'pending',
+                    recruitment_stage = 'Resume Screening',
+                    resume_score = NULL,
+                    matched_skills = '[]'::jsonb,
+                    missing_skills = '[]'::jsonb,
+                    screening_reasons = '[]'::jsonb,
+                    screening_evidence = '{}'::jsonb,
                     screening_completed_at = NULL,
                     error_code = NULL,
+                    last_error_detail = NULL,
                     retry_count = 0,
+                    next_attempt_at = now(),
                     updated_at = now()
                 WHERE id = %s
                   AND status IN ('failed', 'needs_hr_review')
+                  AND NOT EXISTS (
+                      SELECT 1 FROM ai_recruitment_decisions decision
+                      WHERE decision.workflow_id = ai_recruitment_workflows.id
+                  )
                 RETURNING id
                 """,
                 (workflow_id,),
